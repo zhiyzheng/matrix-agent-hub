@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/p2p-agent-hub
 EnvironmentFile=/opt/p2p-agent-hub/.env
+Environment=P2P_ENV_FILE=/opt/p2p-agent-hub/.env
 ExecStart=/usr/bin/python3 /opt/p2p-agent-hub/server.py --host 127.0.0.1 --port 8765
 Restart=always
 RestartSec=3

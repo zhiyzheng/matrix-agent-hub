@@ -1,0 +1,107 @@
+name: Build & Test Desktop Installers (Windows & macOS)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full unit & P2P E2E test suite on Windows
+        run: python -m unittest discover -s tests -v
+
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+
+      - name: Build standalone Windows EXE (zero Python required)
+        run: |
+          pyinstaller --onefile --noconsole --name AgentLink-P2P-Windows --paths client client/win_launcher.py
+
+      - name: Live smoke test built Windows EXE
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "dist/AgentLink-P2P-Windows.exe"
+          Write-Host "Launching $exe --no-browser ..."
+          $proc = Start-Process -FilePath $exe -ArgumentList "--no-browser" -PassThru
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/status" -TimeoutSec 2
+                if ($resp.mode -eq "p2p-zero-storage" -and $resp.running -eq $true) {
+                  Write-Host "STATUS OK: $($resp | ConvertTo-Json -Compress)"
+                  $scan = Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/scan" -TimeoutSec 5
+                  Write-Host "SCAN ITEMS COUNT: $($scan.items.Count)"
+                  $ok = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ok) {
+              throw "Windows EXE failed to serve http://127.0.0.1:8787/api/status within 15s"
+            }
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentLink-P2P-Windows
+          path: dist/AgentLink-P2P-Windows.exe
+
+  build-and-test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full unit & P2P E2E test suite on macOS
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build macOS App & DMG installer
+        run: |
+          chmod +x scripts/build_macos_app.sh
+          ./scripts/build_macos_app.sh
+          cp dist/MatrixAgentHub-macOS.dmg dist/AgentLink-P2P-macOS.dmg
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentLink-P2P-macOS
+          path: dist/AgentLink-P2P-macOS.dmg
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-and-test-windows, build-and-test-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create GitHub Release with Windows EXE & macOS DMG
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/AgentLink-P2P-Windows/AgentLink-P2P-Windows.exe
+            release-assets/AgentLink-P2P-macOS/AgentLink-P2P-macOS.dmg

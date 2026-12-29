@@ -26,9 +26,16 @@ from matrix_agent.web_panel import WebPanelServer
 from server import P2PSignalingServer
 
 
-def http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+def http_json(
+    url: str,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, Any]]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json"} if body is not None else {}
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -38,8 +45,9 @@ def http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None)
 
 
 class _SignalingThread:
-    def __init__(self, token: str = "test-circle-secret") -> None:
+    def __init__(self, token: str = "test-circle-secret", admin_password: str = "admin-pw-123") -> None:
         self.token = token
+        self.admin_password = admin_password
         self.server: P2PSignalingServer | None = None
         self.port = 0
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -49,7 +57,12 @@ class _SignalingThread:
     def _run(self) -> None:
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        self.server = P2PSignalingServer(host="127.0.0.1", port=0, network_token=self.token)
+        self.server = P2PSignalingServer(
+            host="127.0.0.1",
+            port=0,
+            network_token=self.token,
+            admin_password=self.admin_password,
+        )
         self.port = self._loop.run_until_complete(self.server.start())
         self._ready.set()
         self._loop.run_forever()
@@ -249,12 +262,45 @@ class TestP2PEndToEnd(unittest.TestCase):
         self.assertGreaterEqual(sig_st3["relayed_packets"], 1)
         self.assertEqual(sig_st3["disk_message_bytes"], 0)
 
-        # 8. Bob goes OFFLINE -> Alice immediately gets PEER_OFFLINE!
-        self.bob.stop()
+        # 8. Admin API: wrong password -> 401; valid password -> kick bob & rotate token!
+        code, bad_auth = http_json(
+            f"http://127.0.0.1:{self.sig_port}/api/admin/kick",
+            method="POST",
+            body={"peer_id": "bob"},
+            extra_headers={"X-Admin-Password": "wrong-password"},
+        )
+        self.assertEqual(code, 401)
+        self.assertFalse(bad_auth["ok"])
+
+        # Stop bob's reconnect loop and kick bob via Admin API
+        self.bob.transport._stop_event.set()
+        code, kick_res = http_json(
+            f"http://127.0.0.1:{self.sig_port}/api/admin/kick",
+            method="POST",
+            body={"peer_id": "bob"},
+            extra_headers={"X-Admin-Password": "admin-pw-123"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(kick_res["ok"])
+
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and self.alice.transport.is_peer_online("bob"):
             time.sleep(0.05)
         self.assertFalse(self.alice.transport.is_peer_online("bob"))
+
+        # Rotate circle token via Admin API
+        code, rot_res = http_json(
+            f"http://127.0.0.1:{self.sig_port}/api/admin/rotate-token",
+            method="POST",
+            body={"new_token": "rotated-token-2026", "kick_all": False},
+            extra_headers={"X-Admin-Password": "admin-pw-123"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(rot_res["ok"])
+        self.assertEqual(rot_res["new_token"], "rotated-token-2026")
+        self.assertEqual(self.sig.server.network_token, "rotated-token-2026")
+
+        # Bob is offline -> Alice immediately gets PEER_OFFLINE!
         code, gone_res = http_json(
             f"{self.panel_url}/api/send",
             method="POST",

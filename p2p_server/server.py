@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Zero-storage P2P Signaling & Ephemeral E2EE Relay Server.
+"""Zero-storage P2P Signaling & Ephemeral E2EE Relay Server (with Admin Controls).
 
 Design guarantees:
 - ZERO chat messages, ZERO media, ZERO user databases written to disk.
 - Holds ONLY an in-memory map of currently online peers.
 - If the target peer is offline, immediately responds with PEER_OFFLINE (no queuing).
-- Supports direct P2P endpoint exchange (LAN/Tailscale/direct TCP) + ephemeral RAM relay fallback.
-- Includes a lightweight built-in status & admin dashboard (no chat content ever exposed).
+- Supports direct P2P endpoint exchange + ephemeral RAM relay fallback.
+- Includes password-protected Admin controls: one-click kick peer & rotate circle token.
 """
 
 from __future__ import annotations
@@ -15,13 +15,16 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import signal
 import struct
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -31,44 +34,80 @@ STATUS_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgentLink P2P Signaling Node</title>
+  <title>AgentLink P2P 信令节点管理台</title>
   <style>
-    body { margin: 0; background: #0c0f14; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 32px; }
-    .wrap { max-width: 780px; margin: 0 auto; }
+    body { margin: 0; background: #0c0f14; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 28px; }
+    .wrap { max-width: 820px; margin: 0 auto; }
     .card { background: #151a24; border: 1px solid #232a38; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
-    h1 { margin: 0 0 6px; font-size: 22px; }
+    h1 { margin: 0 0 6px; font-size: 21px; }
     .muted { color: #8b949e; font-size: 13px; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 16px 0; }
     .val { font-size: 20px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 6px; }
     .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; background: rgba(34,197,94,0.14); color: #22c55e; border: 1px solid rgba(34,197,94,0.3); }
     code { font-family: ui-monospace, monospace; background: #0d1118; padding: 2px 6px; border-radius: 4px; border: 1px solid #232a38; }
-    .peer { padding: 8px 10px; border-bottom: 1px solid #232a38; font-family: ui-monospace, monospace; font-size: 13px; display: flex; justify-content: space-between; }
+    .peer { padding: 10px 8px; border-bottom: 1px solid #232a38; font-family: ui-monospace, monospace; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
     .peer:last-child { border-bottom: none; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+    input { background: #0d1118; color: #e6edf3; border: 1px solid #232a38; border-radius: 7px; padding: 8px 10px; font-size: 13px; }
+    .btn { background: #1f2736; color: #e6edf3; border: 1px solid #334155; padding: 7px 13px; border-radius: 7px; cursor: pointer; font-size: 13px; }
+    .btn:hover { background: #293548; }
+    .btn.primary { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+    .btn.danger { color: #fca5a5; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.1); }
+    .btn.sm { padding: 4px 10px; font-size: 12px; }
+    .msg { margin-top: 10px; font-size: 13px; font-family: ui-monospace, monospace; color: #93c5fd; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h1>AgentLink P2P 信令节点</h1>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h1>AgentLink P2P 信令节点管理台</h1>
         <span class="badge">Zero-Storage · 纯内存运行</span>
       </div>
-      <p class="muted">本节点仅维护在线 Peer 内存路由表，不存储任何聊天记录、不落盘任何离线消息；用户离线即不收发。</p>
+      <p class="muted">云端仅维护在线 Peer 内存路由表，不存任何聊天记录或离线队列；用户离线即不收发。</p>
       <div class="grid" id="stats"></div>
     </div>
+
     <div class="card">
-      <strong>当前在线节点（仅显示 ID 与上线时间）</strong>
+      <strong>管理员操作（需输入管理员密码）</strong>
+      <div class="row">
+        <input id="admin-pass" type="password" placeholder="输入管理员密码" style="min-width:220px;" />
+        <input id="new-token" placeholder="自定义新圈子口令（留空则自动随机生成）" style="flex:1;min-width:220px;" />
+        <button class="btn primary" onclick="rotateToken()">一键更换圈子口令</button>
+      </div>
+      <div class="row">
+        <label style="font-size:12px;color:#8b949e;">
+          <input id="kick-all-on-rotate" type="checkbox" style="width:auto;vertical-align:middle;" />
+          换口令时同时将当前所有已连接节点踢下线（强制用新口令重连）
+        </label>
+      </div>
+      <div class="msg" id="admin-msg"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>当前在线节点</strong>
+        <button class="btn sm" onclick="load()">刷新</button>
+      </div>
       <div id="peers" style="margin-top:10px;" class="muted">加载中...</div>
     </div>
   </div>
 <script>
+const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function getAdminPass() { return document.getElementById('admin-pass').value; }
+function setMsg(text, isErr = false) {
+  const el = document.getElementById('admin-msg');
+  el.style.color = isErr ? '#f87171' : '#4ade80';
+  el.textContent = text;
+}
+
 async function load() {
-  const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
   const res = await fetch(base + 'api/status');
   const d = await res.json();
   document.getElementById('stats').innerHTML = [
     ['在线节点数', d.online_peers],
-    ['累计转发密文包', d.relayed_packets],
+    ['累计透传密文包', d.relayed_packets],
     ['磁盘消息存储', '0 Bytes'],
     ['运行时长', d.uptime_seconds + 's'],
   ].map(([k,v]) => `<div class="card" style="margin:0;"><div class="muted">${k}</div><div class="val">${v}</div></div>`).join('');
@@ -76,9 +115,48 @@ async function load() {
   if (!d.peers.length) {
     box.innerHTML = '<div class="muted">当前无在线节点</div>';
   } else {
-    box.innerHTML = d.peers.map(p => `<div class="peer"><span>🟢 ${p.peer_id} (${p.display_name || p.peer_id})</span><span>direct: ${p.has_direct ? 'yes' : 'nat-relay'}</span></div>`).join('');
+    box.innerHTML = d.peers.map(p => `
+      <div class="peer">
+        <span>🟢 ${esc(p.peer_id)} (${esc(p.display_name || p.peer_id)}) · ${p.has_direct ? '直连可用' : '密文透传'}</span>
+        <button class="btn sm danger" onclick="kickPeer('${esc(p.peer_id)}')">踢下线</button>
+      </div>
+    `).join('');
   }
 }
+
+async function kickPeer(peerId) {
+  const pw = getAdminPass();
+  if (!pw) return setMsg('请先在上方输入管理员密码', true);
+  const res = await fetch(base + 'api/admin/kick', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-Password': pw },
+    body: JSON.stringify({ peer_id: peerId }),
+  });
+  const d = await res.json();
+  setMsg(d.message || d.error || '操作完成', !d.ok);
+  load();
+}
+
+async function rotateToken() {
+  const pw = getAdminPass();
+  if (!pw) return setMsg('请先输入管理员密码', true);
+  const custom = document.getElementById('new-token').value.trim();
+  const kickAll = document.getElementById('kick-all-on-rotate').checked;
+  const res = await fetch(base + 'api/admin/rotate-token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-Password': pw },
+    body: JSON.stringify({ new_token: custom, kick_all: kickAll }),
+  });
+  const d = await res.json();
+  if (d.ok) {
+    setMsg(`✅ 口令已更新！新圈子准入口令：${d.new_token}（已断开 ${d.kicked_count} 个旧连接）`, false);
+    document.getElementById('new-token').value = '';
+    load();
+  } else {
+    setMsg('❌ ' + (d.error || '操作失败'), true);
+  }
+}
+
 load();
 setInterval(load, 4000);
 </script>
@@ -98,7 +176,6 @@ class OnlinePeer:
 
 
 async def ws_send_frame(writer: asyncio.StreamWriter, payload: bytes, opcode: int = 0x1) -> None:
-    """Send an unmasked RFC 6455 server->client WebSocket frame."""
     header = bytearray([0x80 | (opcode & 0x0F)])
     length = len(payload)
     if length < 126:
@@ -119,7 +196,6 @@ async def ws_send_json(writer: asyncio.StreamWriter, obj: dict[str, Any]) -> Non
 
 
 async def ws_read_frame(reader: asyncio.StreamReader, max_size: int = 2 * 1024 * 1024) -> tuple[int, bytes] | None:
-    """Read one RFC 6455 WebSocket frame from client."""
     try:
         hdr = await reader.readexactly(2)
     except (asyncio.IncompleteReadError, ConnectionResetError, OSError):
@@ -144,12 +220,21 @@ async def ws_read_frame(reader: asyncio.StreamReader, max_size: int = 2 * 1024 *
 
 
 class P2PSignalingServer:
-    """Stateless, in-memory P2P signaling & ephemeral E2EE relay server."""
+    """Stateless, in-memory P2P signaling & ephemeral E2EE relay server with Admin API."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 8765, network_token: str = "") -> None:
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        network_token: str = "",
+        admin_password: str = "",
+        env_file: str = "",
+    ) -> None:
         self.host = host
         self.port = port
         self.network_token = network_token.strip()
+        self.admin_password = admin_password.strip()
+        self.env_file = env_file.strip()
         self.started_at = time.time()
         self.relayed_packets = 0
         self.peers: dict[str, OnlinePeer] = {}
@@ -165,6 +250,49 @@ class P2PSignalingServer:
             }
             for p in self.peers.values()
         ]
+
+    def _persist_env_token(self, new_token: str) -> None:
+        if not self.env_file:
+            return
+        env_path = Path(self.env_file)
+        lines: list[str] = []
+        replaced = False
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("P2P_NETWORK_TOKEN="):
+                    lines.append(f"P2P_NETWORK_TOKEN={new_token}")
+                    replaced = True
+                else:
+                    lines.append(line)
+        if not replaced:
+            lines.append(f"P2P_NETWORK_TOKEN={new_token}")
+        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+
+    def _check_admin(self, headers: dict[str, str]) -> bool:
+        if not self.admin_password:
+            return False
+        provided = headers.get("x-admin-password", "")
+        return hmac.compare_digest(provided, self.admin_password)
+
+    async def kick_peer(self, peer_id: str) -> bool:
+        peer = self.peers.pop(peer_id, None)
+        if not peer:
+            return False
+        try:
+            await ws_send_json(peer.writer, {"type": "error", "code": "KICKED", "message": "已被管理员踢下线"})
+            await ws_send_frame(peer.writer, b"", opcode=0x8)
+        except Exception:
+            pass
+        try:
+            peer.writer.close()
+        except Exception:
+            pass
+        await self._broadcast_presence()
+        return True
 
     async def _broadcast_presence(self) -> None:
         payload = {"type": "presence", "peers": self._peer_list_payload()}
@@ -217,15 +345,24 @@ class P2PSignalingServer:
         parsed = urllib.parse.urlparse(target)
         path = parsed.path
 
-        # HTTP status & dashboard endpoints
+        # HTTP endpoints (Status Dashboard + Admin Controls)
         if headers.get("upgrade", "").lower() != "websocket":
-            if path.endswith("/api/status") or path == "/api/status":
+            body_bytes = b""
+            content_len = int(headers.get("content-length", "0") or "0")
+            if content_len > 0 and content_len < 1024 * 1024:
+                try:
+                    body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=5.0)
+                except Exception:
+                    body_bytes = b""
+
+            if method == "GET" and (path.endswith("/api/status") or path == "/api/status"):
                 status_data = {
                     "ok": True,
                     "mode": "p2p-zero-storage",
                     "online_peers": len(self.peers),
                     "relayed_packets": self.relayed_packets,
                     "disk_message_bytes": 0,
+                    "admin_enabled": bool(self.admin_password),
                     "uptime_seconds": int(time.time() - self.started_at),
                     "peers": [
                         {
@@ -244,9 +381,73 @@ class P2PSignalingServer:
                     json.dumps(status_data, ensure_ascii=False).encode("utf-8"),
                 )
                 return
-            if path in ("/", "/p2p", "/p2p/"):
+
+            if method == "POST" and path.endswith("/api/admin/kick"):
+                if not self._check_admin(headers):
+                    await self._send_http(
+                        writer,
+                        "401 Unauthorized",
+                        "application/json; charset=utf-8",
+                        json.dumps({"ok": False, "error": "管理员密码错误"}, ensure_ascii=False).encode("utf-8"),
+                    )
+                    return
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8") or "{}")
+                except Exception:
+                    payload = {}
+                target_pid = str(payload.get("peer_id", "")).strip()
+                kicked = await self.kick_peer(target_pid)
+                resp_obj = {
+                    "ok": kicked,
+                    "message": f"已将 {target_pid} 踢下线" if kicked else f"节点 {target_pid} 当前不在线",
+                }
+                await self._send_http(
+                    writer,
+                    "200 OK" if kicked else "404 Not Found",
+                    "application/json; charset=utf-8",
+                    json.dumps(resp_obj, ensure_ascii=False).encode("utf-8"),
+                )
+                return
+
+            if method == "POST" and path.endswith("/api/admin/rotate-token"):
+                if not self._check_admin(headers):
+                    await self._send_http(
+                        writer,
+                        "401 Unauthorized",
+                        "application/json; charset=utf-8",
+                        json.dumps({"ok": False, "error": "管理员密码错误"}, ensure_ascii=False).encode("utf-8"),
+                    )
+                    return
+                try:
+                    payload = json.loads(body_bytes.decode("utf-8") or "{}")
+                except Exception:
+                    payload = {}
+                new_token = str(payload.get("new_token", "")).strip() or secrets.token_hex(12)
+                kick_all = bool(payload.get("kick_all", False))
+                self.network_token = new_token
+                self._persist_env_token(new_token)
+
+                kicked_count = 0
+                if kick_all:
+                    for pid in list(self.peers.keys()):
+                        if await self.kick_peer(pid):
+                            kicked_count += 1
+
+                await self._send_http(
+                    writer,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    json.dumps(
+                        {"ok": True, "new_token": new_token, "kicked_count": kicked_count},
+                        ensure_ascii=False,
+                    ).encode("utf-8"),
+                )
+                return
+
+            if method == "GET" and path in ("/", "/p2p", "/p2p/"):
                 await self._send_http(writer, "200 OK", "text/html; charset=utf-8", STATUS_HTML.encode("utf-8"))
                 return
+
             await self._send_http(writer, "404 Not Found", "application/json", b'{"error":"Not Found"}')
             return
 
@@ -272,12 +473,12 @@ class P2PSignalingServer:
                 if frame is None:
                     break
                 opcode, data = frame
-                if opcode == 0x8:  # Close
+                if opcode == 0x8:
                     break
-                if opcode == 0x9:  # Ping
+                if opcode == 0x9:
                     await ws_send_frame(writer, data, opcode=0xA)
                     continue
-                if opcode != 0x1:  # Text frame
+                if opcode != 0x1:
                     continue
 
                 try:
@@ -321,12 +522,10 @@ class P2PSignalingServer:
                     continue
 
                 if mtype in ("relay_packet", "webrtc_signal"):
-                    # Strictly ephemeral RAM forwarding — NEVER persisted to disk!
                     target_id = str(msg.get("to", "")).strip()
                     msg_id = str(msg.get("msg_id", ""))
                     target_peer = self.peers.get(target_id)
                     if not target_peer:
-                        # Offline = drop immediately, notify sender PEER_OFFLINE
                         await ws_send_json(
                             writer,
                             {
@@ -389,8 +588,14 @@ class P2PSignalingServer:
             self._server = None
 
 
-async def _run_cli(host: str, port: int, token: str) -> None:
-    srv = P2PSignalingServer(host=host, port=port, network_token=token)
+async def _run_cli(host: str, port: int, token: str, admin_password: str, env_file: str) -> None:
+    srv = P2PSignalingServer(
+        host=host,
+        port=port,
+        network_token=token,
+        admin_password=admin_password,
+        env_file=env_file,
+    )
     actual_port = await srv.start()
     print(f"[AgentLink P2P Signaling] Zero-storage server listening on {host}:{actual_port}")
     stop_evt = asyncio.Event()
@@ -409,8 +614,10 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--token", default=os.environ.get("P2P_NETWORK_TOKEN", ""))
+    parser.add_argument("--admin-password", default=os.environ.get("P2P_ADMIN_PASSWORD", ""))
+    parser.add_argument("--env-file", default=os.environ.get("P2P_ENV_FILE", ""))
     args = parser.parse_args()
-    asyncio.run(_run_cli(args.host, args.port, args.token))
+    asyncio.run(_run_cli(args.host, args.port, args.token, args.admin_password, args.env_file))
     return 0
 
 

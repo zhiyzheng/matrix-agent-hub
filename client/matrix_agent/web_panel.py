@@ -9,6 +9,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from . import __version__
 from .agent import P2PAgent
 from .cli_adapters import invoke_adapter, scan_local_clis
 from .config import ConfigManager
@@ -726,6 +727,15 @@ class WebPanelServer:
 
                 if path == "/api/config":
                     self._send_json(panel.config_manager.get())
+                    return
+
+                if path == "/api/version":
+                    self._send_json(
+                        {
+                            "version": __version__,
+                            "releases_url": "https://github.com/zhiyzheng/matrix-agent-hub/releases",
+                        }
+                    )
                     return
 
                 if path == "/api/scan":
