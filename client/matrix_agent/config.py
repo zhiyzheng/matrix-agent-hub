@@ -1,24 +1,31 @@
-"""Configuration management with atomic writes, chmod 600, and hot-reload support."""
+"""Configuration management with atomic writes, chmod 600, and hot-reload support (P2P Edition)."""
 
 from __future__ import annotations
 
 import copy
 import json
 import os
+import socket
 import tempfile
 from pathlib import Path
 from typing import Any
 
+
+def _default_peer_id() -> str:
+    host = socket.gethostname().split(".")[0].lower()
+    clean = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in host).strip("-")
+    return clean or "my-node"
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
-    "matrix": {
-        "homeserver": "https://chat.example.com",
-        "user_id": "",
-        "access_token": "",
-        "device_id": "",
-        "approval_room_id": "",
-        "auto_join_invites": True,
-        "sync_timeout_ms": 30000,
-        "e2e_enabled": False,
+    "p2p": {
+        "signaling_url": "wss://ai-biao.com/p2p/ws",
+        "network_token": "",
+        "peer_id": _default_peer_id(),
+        "display_name": _default_peer_id(),
+        "e2ee_passphrase": "",
+        "direct_port": 0,
+        "prefer_direct": True,
     },
     "policy": {
         "default_level": "L2",
@@ -100,7 +107,6 @@ class ConfigManager:
             if source == self.config_path:
                 self._mtime = self.config_path.stat().st_mtime
         merged = _deep_merge(DEFAULT_CONFIG, raw)
-        # Ensure echo adapter is always available if adapters dict is empty
         if not merged["cli"].get("adapters"):
             merged["cli"]["adapters"] = copy.deepcopy(DEFAULT_CONFIG["cli"]["adapters"])
         self._cache = merged
@@ -118,7 +124,6 @@ class ConfigManager:
 
     def save(self, data: dict[str, Any]) -> dict[str, Any]:
         merged = _deep_merge(DEFAULT_CONFIG, data)
-        # Enforce localhost binding for security
         host = str(merged.get("panel", {}).get("host", "127.0.0.1")).strip()
         if host not in ("127.0.0.1", "localhost", "::1"):
             merged["panel"]["host"] = "127.0.0.1"

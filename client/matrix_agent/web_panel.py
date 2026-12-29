@@ -1,4 +1,4 @@
-"""Zero-dependency Orca-style local Web Config & CLI Verification Panel (127.0.0.1:8787)."""
+"""Zero-dependency Orca-style local Web Chat, Approval & CLI Config Panel (127.0.0.1:8787)."""
 
 from __future__ import annotations
 
@@ -9,10 +9,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from .agent import MatrixAgent
+from .agent import P2PAgent
 from .cli_adapters import invoke_adapter, scan_local_clis
 from .config import ConfigManager
-from .matrix_transport import MatrixError, MatrixHttpClient
 from .policy import PolicyEngine
 from .storage import Storage
 
@@ -21,7 +20,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Matrix Agent Hub — 本地配置与 CLI 控制台</title>
+  <title>AgentLink P2P Hub — 端到端聊天与本地 AI 控制台</title>
   <style>
     :root {
       --bg: #0c0f14;
@@ -57,12 +56,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       gap: 6px;
       flex-shrink: 0;
     }
-    .brand {
-      padding: 6px 10px 16px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 10px;
-    }
-    .brand h1 { font-size: 16px; margin: 0 0 4px; letter-spacing: 0.2px; }
+    .brand { padding: 6px 10px 16px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+    .brand h1 { font-size: 16px; margin: 0 0 4px; }
     .brand p { font-size: 12px; color: var(--muted); margin: 0; font-family: var(--mono); }
     .nav-btn {
       background: transparent;
@@ -73,53 +68,30 @@ HTML_PAGE = r"""<!DOCTYPE html>
       border-radius: 8px;
       cursor: pointer;
       font-size: 14px;
-      transition: all 0.15s;
     }
     .nav-btn:hover { background: var(--card); color: var(--text); }
     .nav-btn.active { background: var(--card); border-color: var(--border); color: var(--text); font-weight: 600; }
-    main {
-      flex: 1;
-      padding: 24px 32px;
-      max-width: 1120px;
-      overflow-y: auto;
-    }
+    main { flex: 1; padding: 24px 30px; max-width: 1180px; overflow-y: auto; }
     .view { display: none; }
     .view.active { display: block; }
     h2 { margin: 0 0 6px; font-size: 20px; }
-    .subtitle { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 16px;
-      margin-bottom: 16px;
-    }
+    .subtitle { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
     .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-    .stat-value { font-size: 16px; font-weight: 600; font-family: var(--mono); word-break: break-all; }
+    .stat-value { font-size: 15px; font-weight: 600; font-family: var(--mono); word-break: break-all; }
     .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-family: var(--mono);
-      border: 1px solid transparent;
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px; font-size: 12px; font-family: var(--mono);
+      border: 1px solid var(--border);
     }
     .badge.green { background: rgba(34,197,94,0.12); color: var(--green); border-color: rgba(34,197,94,0.3); }
     .badge.yellow { background: rgba(234,179,8,0.12); color: var(--yellow); border-color: rgba(234,179,8,0.3); }
     .badge.red { background: rgba(239,68,68,0.12); color: var(--red); border-color: rgba(239,68,68,0.3); }
     .badge.blue { background: rgba(59,130,246,0.12); color: #60a5fa; border-color: rgba(59,130,246,0.3); }
     .btn {
-      background: var(--card-hover);
-      color: var(--text);
-      border: 1px solid var(--border);
-      padding: 7px 13px;
-      border-radius: 7px;
-      cursor: pointer;
-      font-size: 13px;
-      transition: all 0.15s;
+      background: var(--card-hover); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 13px; border-radius: 7px; cursor: pointer; font-size: 13px;
     }
     .btn:hover { border-color: #3b465c; background: #202736; }
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -130,105 +102,81 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
     label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 5px; }
     input, select, textarea {
-      width: 100%;
-      background: #0d1118;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 8px 10px;
-      font-size: 13px;
-      font-family: inherit;
+      width: 100%; background: #0d1118; color: var(--text);
+      border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; font-size: 13px; font-family: inherit;
     }
-    textarea { font-family: var(--mono); min-height: 76px; resize: vertical; }
-    code {
-      font-family: var(--mono);
-      background: #0d1118;
-      border: 1px solid var(--border);
-      padding: 2px 6px;
-      border-radius: 5px;
-      font-size: 12px;
-      color: #c9d1d9;
-    }
-    .cli-item {
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 14px;
-      margin-bottom: 10px;
-      background: #121620;
-    }
-    .test-box {
-      margin-top: 10px;
-      padding: 10px;
-      border-radius: 7px;
-      background: #0b0e13;
-      border: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 12px;
-      white-space: pre-wrap;
-      display: none;
-    }
-    .log-box {
-      background: #0a0d12;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      height: 260px;
-      overflow-y: auto;
-      font-family: var(--mono);
-      font-size: 12px;
-      line-height: 1.6;
-    }
-    .toast {
-      position: fixed;
-      right: 22px;
-      bottom: 22px;
-      background: #1e293b;
-      border: 1px solid #334155;
-      color: #f8fafc;
-      padding: 10px 16px;
-      border-radius: 8px;
-      font-size: 13px;
-      display: none;
-      z-index: 999;
-    }
+    textarea { font-family: var(--mono); min-height: 70px; resize: vertical; }
+    code { font-family: var(--mono); background: #0d1118; border: 1px solid var(--border); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+    .cli-item { border: 1px solid var(--border); border-radius: 9px; padding: 14px; margin-bottom: 10px; background: #121620; }
+    .test-box { margin-top: 10px; padding: 10px; border-radius: 7px; background: #0b0e13; border: 1px solid var(--border); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; display: none; }
+    .log-box { background: #0a0d12; border: 1px solid var(--border); border-radius: 8px; padding: 12px; height: 210px; overflow-y: auto; font-family: var(--mono); font-size: 12px; line-height: 1.6; }
+    .chat-layout { display: grid; grid-template-columns: 240px 1fr; gap: 14px; }
+    .peer-list { border: 1px solid var(--border); border-radius: 10px; background: #121620; padding: 10px; min-height: 360px; }
+    .peer-item { padding: 9px 10px; border-radius: 7px; cursor: pointer; margin-bottom: 6px; border: 1px solid transparent; }
+    .peer-item:hover { background: var(--card-hover); }
+    .peer-item.active { background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); }
+    .chat-box { border: 1px solid var(--border); border-radius: 10px; background: #121620; padding: 14px; display: flex; flex-direction: column; height: 390px; }
+    .chat-msgs { flex: 1; overflow-y: auto; padding-right: 6px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .msg { max-width: 78%; padding: 8px 12px; border-radius: 10px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+    .msg.me { align-self: flex-end; background: #1d4ed8; color: #fff; }
+    .msg.them { align-self: flex-start; background: #1e2433; border: 1px solid var(--border); }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    @media (max-width: 780px) {
+    .toast { position: fixed; right: 22px; bottom: 22px; background: #1e293b; border: 1px solid #334155; color: #f8fafc; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 999; }
+    @media (max-width: 820px) {
       body { flex-direction: column; }
       aside { width: 100%; flex-direction: row; overflow-x: auto; }
-      .two-col { grid-template-columns: 1fr; }
+      .chat-layout, .two-col { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <aside>
     <div class="brand">
-      <h1>Matrix Agent Hub</h1>
-      <p>127.0.0.1 · Local Only</p>
+      <h1>AgentLink P2P</h1>
+      <p>P2P · Zero Cloud Storage</p>
     </div>
-    <button class="nav-btn active" onclick="switchView('overview', this)">总览与审批台</button>
+    <button class="nav-btn active" onclick="switchView('chat', this)">P2P 聊天与审批台</button>
     <button class="nav-btn" onclick="switchView('clis', this)">CLI 扫描与接入</button>
     <button class="nav-btn" onclick="switchView('policy', this)">策略与多规则路由</button>
-    <button class="nav-btn" onclick="switchView('matrix', this)">Matrix 连接与登录</button>
+    <button class="nav-btn" onclick="switchView('p2p', this)">P2P 节点与信令设置</button>
   </aside>
 
   <main>
-    <!-- 1. Overview -->
-    <section id="view-overview" class="view active">
+    <!-- 1. P2P Chat & Approval -->
+    <section id="view-chat" class="view active">
       <div class="between">
         <div>
-          <h2>运行总览与待审批台</h2>
-          <p class="subtitle">所有配置保存后自动热加载，无需重启后台服务。</p>
+          <h2>P2P 实时聊天与 L2 审批台</h2>
+          <p class="subtitle">仅在线端到端加密收发，对方离线即不发送、云端 0 字节存储。</p>
         </div>
-        <button class="btn" onclick="refreshOverview()">刷新状态</button>
+        <button class="btn" onclick="refreshChatAndStatus()">刷新状态</button>
       </div>
       <div class="grid" id="status-cards"></div>
 
+      <div class="chat-layout" style="margin-bottom:16px;">
+        <div class="peer-list">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">当前在线节点（点击聊天）</div>
+          <div id="peers-container"></div>
+        </div>
+        <div class="chat-box">
+          <div class="between" style="padding-bottom:8px;border-bottom:1px solid var(--border);margin-bottom:10px;">
+            <strong id="chat-title">请选择左侧在线好友</strong>
+            <span id="chat-peer-badge" class="badge">离线不收发</span>
+          </div>
+          <div class="chat-msgs" id="chat-msgs"></div>
+          <div class="row">
+            <input id="chat-input" placeholder="输入消息并回车发送（若在 AI 防抖期内亲自回复，将自动取消 AI 拟稿）" onkeydown="if(event.key==='Enter') sendChat()" />
+            <button class="btn primary" onclick="sendChat()">发送</button>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="between" style="margin-bottom:10px;">
-          <strong>待审批草稿（L2）</strong>
-          <span class="subtitle" style="margin:0;">可在手机「🤖 Agent 审批台」或此处直接批准/编辑发送</span>
+          <strong>待审批 AI 草稿（L2）</strong>
+          <span class="subtitle" style="margin:0;">本地 SQLite 持久化，批准后直发在线对方</span>
         </div>
-        <div id="drafts-list"><span style="color:var(--muted);font-size:13px;">加载中...</span></div>
+        <div id="drafts-list"></div>
       </div>
 
       <div class="card">
@@ -245,7 +193,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="between">
         <div>
           <h2>本机 CLI 一键扫描与接入</h2>
-          <p class="subtitle">自动扫描 PATH 与本机 Ollama / LM Studio 服务，沙箱探针实测后一键加入配置。</p>
+          <p class="subtitle">自动扫描 PATH 与本机 Ollama / LM Studio，沙箱实测后一键加入配置。</p>
         </div>
         <button class="btn primary" onclick="scanClis()">重新扫描本机 CLI</button>
       </div>
@@ -254,10 +202,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card">
         <strong>添加自定义 CLI 或 HTTP OpenAI 接口</strong>
         <div class="two-col">
-          <div>
-            <label>适配器名称（英文标识，如 my-llm）</label>
-            <input id="custom-name" placeholder="my-llm" />
-          </div>
+          <div><label>适配器名称</label><input id="custom-name" placeholder="my-llm" /></div>
           <div>
             <label>调用模式</label>
             <select id="custom-mode" onchange="toggleCustomMode()">
@@ -269,39 +214,29 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </div>
         </div>
         <div id="custom-cli-fields">
-          <label>命令 JSON 数组（例如 ["doubao", "-p", "{prompt}"]）</label>
+          <label>命令 JSON 数组（如 ["doubao", "-p", "{prompt}"]）</label>
           <input id="custom-cmd" value='["mycli", "-p", "{prompt}"]' />
         </div>
         <div id="custom-http-fields" style="display:none;">
           <div class="two-col">
-            <div>
-              <label>Endpoint URL</label>
-              <input id="custom-endpoint" placeholder="http://127.0.0.1:11434/api/chat" />
-            </div>
-            <div>
-              <label>模型名 (Model)</label>
-              <input id="custom-model" placeholder="qwen2.5:7b" />
-            </div>
+            <div><label>Endpoint URL</label><input id="custom-endpoint" placeholder="http://127.0.0.1:11434/api/chat" /></div>
+            <div><label>模型名</label><input id="custom-model" placeholder="qwen2.5:7b" /></div>
           </div>
-          <label>API Key（本地服务可留空）</label>
-          <input id="custom-apikey" type="password" placeholder="可选" />
+          <label>API Key（可选）</label><input id="custom-apikey" type="password" />
         </div>
-        <div style="margin-top:12px;">
-          <button class="btn primary" onclick="addCustomAdapter()">保存并加入配置</button>
-        </div>
+        <div style="margin-top:12px;"><button class="btn primary" onclick="addCustomAdapter()">保存并加入配置</button></div>
       </div>
     </section>
 
-    <!-- 3. Policy & Multi-Rule -->
+    <!-- 3. Policy -->
     <section id="view-policy" class="view">
       <div class="between">
         <div>
           <h2>四级自主权策略与多规则路由</h2>
-          <p class="subtitle">优先级：高危敏感词(强制 L1) &gt; 有序规则列表(rules) &gt; 默认策略(L2)。L3 冷却期内自动降级为 L2。</p>
+          <p class="subtitle">高危敏感词(强制 L1) &gt; 有序规则列表 &gt; 默认策略(L2)。L3 冷却期内自动降级 L2。</p>
         </div>
         <button class="btn primary" onclick="savePolicyConfig()">保存策略配置</button>
       </div>
-
       <div class="card">
         <div class="two-col">
           <div>
@@ -313,36 +248,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
               <option value="L3">L3 — 全自动闭环回复</option>
             </select>
           </div>
-          <div>
-            <label>默认激活 CLI 适配器</label>
-            <select id="pol-adapter"></select>
-          </div>
-          <div>
-            <label>消息防抖聚合窗口（秒，0 表示关闭）</label>
-            <input id="pol-debounce" type="number" min="0" max="60" />
-          </div>
-          <div>
-            <label>L3 自动回复冷却时间（秒）</label>
-            <input id="pol-cooldown" type="number" min="0" max="3600" />
-          </div>
-          <div>
-            <label>上下文记忆条数（按房间隔离）</label>
-            <input id="pol-context" type="number" min="0" max="50" />
-          </div>
-          <div>
-            <label>代发回复前缀（可选，如 [AI助手] ）</label>
-            <input id="pol-prefix" placeholder="留空表示无前缀" />
-          </div>
+          <div><label>默认激活 CLI</label><select id="pol-adapter"></select></div>
+          <div><label>防抖合并窗口（秒）</label><input id="pol-debounce" type="number" min="0" max="60" /></div>
+          <div><label>L3 自动回复冷却（秒）</label><input id="pol-cooldown" type="number" min="0" max="3600" /></div>
+          <div><label>本机上下文记忆条数</label><input id="pol-context" type="number" min="0" max="50" /></div>
+          <div><label>代发回复前缀（可选）</label><input id="pol-prefix" placeholder="留空表示无前缀" /></div>
         </div>
-        <label>高危敏感词（逗号分隔，命中即强制 L1 且绝不调用 CLI）</label>
+        <label>高危敏感词（逗号分隔，命中即强制 L1 绝不调 AI）</label>
         <input id="pol-keywords" />
-        <label>默认系统提示词 (System Prompt)</label>
+        <label>默认系统提示词</label>
         <textarea id="pol-sysprompt"></textarea>
       </div>
 
       <div class="card">
         <div class="between" style="margin-bottom:10px;">
-          <strong>精细化路由规则（按联系人 / 房间 / 正则分配等级与 CLI）</strong>
+          <strong>精细化路由规则（按对方 Peer ID / 正则分配等级与 CLI）</strong>
           <button class="btn sm" onclick="addRuleRow()">+ 新增规则</button>
         </div>
         <div id="rules-container"></div>
@@ -351,17 +271,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card">
         <strong>在线路由试跑模拟器</strong>
         <div class="two-col">
-          <div>
-            <label>模拟发件人 Matrix ID</label>
-            <input id="sim-sender" value="@friend:chat.example.com" />
-          </div>
-          <div>
-            <label>模拟房间 ID</label>
-            <input id="sim-room" value="!room1:chat.example.com" />
-          </div>
+          <div><label>模拟对方 Peer ID</label><input id="sim-sender" value="bob" /></div>
+          <div><label>模拟消息内容</label><input id="sim-text" value="明天下午三点一起喝咖啡吗？" /></div>
         </div>
-        <label>模拟收到消息内容</label>
-        <input id="sim-text" value="明天下午三点有空一起喝咖啡吗？" />
         <div style="margin-top:10px;" class="row">
           <button class="btn primary" onclick="runRouteSim()">试跑路由判定</button>
           <span id="sim-result" style="font-size:13px;font-family:var(--mono);"></span>
@@ -369,68 +281,30 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
     </section>
 
-    <!-- 4. Matrix Connection -->
-    <section id="view-matrix" class="view">
+    <!-- 4. P2P Node Settings -->
+    <section id="view-p2p" class="view">
       <div class="between">
         <div>
-          <h2>Matrix 连接与独立设备登录</h2>
-          <p class="subtitle">推荐使用账号密码登录，为端侧 Agent 注册独立 Device ID，避免与手机 Element 冲突。</p>
+          <h2>P2P 节点与信令设置</h2>
+          <p class="subtitle">仅通过京东云无状态信令发现当前在线节点；双方共享同一个「端到端加密口令」确保云端无法窥探。</p>
         </div>
-        <button class="btn primary" onclick="saveMatrixConfig()">保存连接配置</button>
+        <button class="btn primary" onclick="saveP2PConfig()">保存并重连信令</button>
       </div>
-
       <div class="card">
-        <strong>方式一：账号密码一键登录（推荐）</strong>
         <div class="two-col">
+          <div><label>信令服务器地址 (WSS / WS)</label><input id="p2p-url" placeholder="wss://ai-biao.com/p2p/ws" /></div>
+          <div><label>圈子准入口令 (Network Token)</label><input id="p2p-token" type="password" /></div>
+          <div><label>本机节点 ID (Peer ID，如 jim)</label><input id="p2p-id" /></div>
+          <div><label>昵称 (Display Name)</label><input id="p2p-name" /></div>
+          <div><label>端到端加密口令 (E2EE Passphrase，双方须一致)</label><input id="p2p-key" type="password" /></div>
           <div>
-            <label>Homeserver 地址</label>
-            <input id="login-hs" placeholder="https://chat.yourdomain.com" />
-          </div>
-          <div>
-            <label>用户名或 Matrix ID</label>
-            <input id="login-user" placeholder="alice 或 @alice:chat.yourdomain.com" />
-          </div>
-        </div>
-        <label>密码（仅用于向你的 Homeserver 换取独立设备 Token，不会明文保存密码）</label>
-        <input id="login-pass" type="password" />
-        <div style="margin-top:12px;">
-          <button class="btn primary" onclick="doMatrixLogin()">登录并自动保存设备 Token</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <strong>方式二：手动连接参数</strong>
-        <div class="two-col">
-          <div>
-            <label>Homeserver URL</label>
-            <input id="mx-hs" />
-          </div>
-          <div>
-            <label>Matrix User ID</label>
-            <input id="mx-uid" />
-          </div>
-          <div>
-            <label>Device ID</label>
-            <input id="mx-device" />
-          </div>
-          <div>
-            <label>私有审批台房间 ID（留空则首次启动自动创建）</label>
-            <input id="mx-approval" />
-          </div>
-          <div>
-            <label>长轮询超时 (ms)</label>
-            <input id="mx-timeout" type="number" />
-          </div>
-          <div>
-            <label>自动接受房间邀请</label>
-            <select id="mx-autojoin">
-              <option value="true">是（自动加入）</option>
-              <option value="false">否</option>
+            <label>优先直连 P2P (局域网/可达 IP 不经云端)</label>
+            <select id="p2p-direct">
+              <option value="true">是（优先直连，NAT 受限时自动内存密文透传）</option>
+              <option value="false">否（仅走内存密文透传）</option>
             </select>
           </div>
         </div>
-        <label>Access Token</label>
-        <input id="mx-token" type="password" />
       </div>
     </section>
   </main>
@@ -440,6 +314,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <script>
 let currentConfig = null;
 let lastScanItems = [];
+let selectedPeer = '';
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -448,21 +323,9 @@ function toast(msg) {
   clearTimeout(window._toastTimer);
   window._toastTimer = setTimeout(() => el.style.display = 'none', 3200);
 }
-
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-
-function switchView(name, btn) {
-  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-  document.getElementById('view-' + name).classList.add('active');
-  if (btn) btn.classList.add('active');
-  if (name === 'overview') refreshOverview();
-  if (name === 'clis') scanClis();
-  if (name === 'policy' || name === 'matrix') loadConfigIntoForms();
-}
-
 async function api(path, method = 'GET', body = null) {
   const opts = { method, headers: {} };
   if (body !== null) {
@@ -470,25 +333,30 @@ async function api(path, method = 'GET', body = null) {
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
-  const data = await res.json();
-  if (!res.ok && !data.error) throw new Error('HTTP ' + res.status);
-  return data;
+  return await res.json();
+}
+function switchView(name, btn) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('view-' + name).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (name === 'chat') refreshChatAndStatus();
+  if (name === 'clis') scanClis();
+  if (name === 'policy' || name === 'p2p') loadConfigIntoForms();
 }
 
 async function loadConfigIntoForms() {
   currentConfig = await api('/api/config');
-  const m = currentConfig.matrix || {};
+  const p2p = currentConfig.p2p || {};
   const p = currentConfig.policy || {};
   const c = currentConfig.cli || {};
 
-  document.getElementById('mx-hs').value = m.homeserver || '';
-  document.getElementById('login-hs').value = m.homeserver || '';
-  document.getElementById('mx-uid').value = m.user_id || '';
-  document.getElementById('mx-device').value = m.device_id || '';
-  document.getElementById('mx-token').value = m.access_token || '';
-  document.getElementById('mx-approval').value = m.approval_room_id || '';
-  document.getElementById('mx-timeout').value = m.sync_timeout_ms ?? 30000;
-  document.getElementById('mx-autojoin').value = String(m.auto_join_invites !== false);
+  document.getElementById('p2p-url').value = p2p.signaling_url || '';
+  document.getElementById('p2p-token').value = p2p.network_token || '';
+  document.getElementById('p2p-id').value = p2p.peer_id || '';
+  document.getElementById('p2p-name').value = p2p.display_name || '';
+  document.getElementById('p2p-key').value = p2p.e2ee_passphrase || '';
+  document.getElementById('p2p-direct').value = String(p2p.prefer_direct !== false);
 
   document.getElementById('pol-default').value = p.default_level || 'L2';
   document.getElementById('pol-debounce').value = p.debounce_seconds ?? 6;
@@ -502,20 +370,143 @@ async function loadConfigIntoForms() {
   sel.innerHTML = '';
   Object.keys(c.adapters || {}).forEach(k => {
     const opt = document.createElement('option');
-    opt.value = k;
-    opt.textContent = k;
+    opt.value = k; opt.textContent = k;
     if (k === c.active_adapter) opt.selected = true;
     sel.appendChild(opt);
   });
-
   renderRules(p.rules || []);
 }
 
+async function saveP2PConfig() {
+  if (!currentConfig) await loadConfigIntoForms();
+  currentConfig.p2p.signaling_url = document.getElementById('p2p-url').value.trim();
+  currentConfig.p2p.network_token = document.getElementById('p2p-token').value.trim();
+  currentConfig.p2p.peer_id = document.getElementById('p2p-id').value.trim();
+  currentConfig.p2p.display_name = document.getElementById('p2p-name').value.trim() || currentConfig.p2p.peer_id;
+  currentConfig.p2p.e2ee_passphrase = document.getElementById('p2p-key').value.trim();
+  currentConfig.p2p.prefer_direct = document.getElementById('p2p-direct').value === 'true';
+  await api('/api/config', 'POST', currentConfig);
+  toast('P2P 配置已保存，正在重连信令节点...');
+  setTimeout(refreshChatAndStatus, 800);
+}
+
+async function refreshChatAndStatus() {
+  const st = await api('/api/status');
+  const cards = [
+    { label: '信令状态 (零存储)', value: st.connected ? '🟢 在线就绪' : ('🟡 ' + (st.last_error || '未连接')) },
+    { label: '本机 Peer ID', value: st.peer_id || '未设置' },
+    { label: '在线好友 / 激活 CLI', value: `${Math.max(0, (st.online_peers_count || 0) - 1)} 人在线 · ${st.active_adapter}` },
+    { label: '待审批草稿 (L2)', value: `${st.pending_drafts_count || 0} 条` },
+  ];
+  document.getElementById('status-cards').innerHTML = cards.map(c => `
+    <div class="card" style="margin-bottom:0;"><div class="stat-label">${esc(c.label)}</div><div class="stat-value">${esc(c.value)}</div></div>
+  `).join('');
+
+  const peers = (st.online_peers || []).filter(p => p.peer_id !== st.peer_id);
+  const pBox = document.getElementById('peers-container');
+  if (!peers.length) {
+    pBox.innerHTML = '<div style="color:var(--muted);font-size:12px;">暂无其他在线好友（对方打开应用后自动出现）</div>';
+  } else {
+    pBox.innerHTML = peers.map(p => `
+      <div class="peer-item ${selectedPeer===p.peer_id?'active':''}" onclick="selectPeer('${esc(p.peer_id)}')">
+        <div style="font-weight:600;font-size:13px;">🟢 ${esc(p.display_name || p.peer_id)}</div>
+        <div style="font-size:11px;color:var(--muted);font-family:var(--mono);">${esc(p.peer_id)} · ${p.direct_url ? '直连可用' : '密文透传'}</div>
+      </div>
+    `).join('');
+    if (!selectedPeer) selectPeer(peers[0].peer_id);
+  }
+  if (selectedPeer) await loadChatMessages();
+  await loadDrafts();
+  await loadLogs();
+}
+
+function selectPeer(pid) {
+  selectedPeer = pid;
+  document.getElementById('chat-title').textContent = '与 ' + pid + ' 实时 P2P 加密对话';
+  document.getElementById('chat-peer-badge').className = 'badge green';
+  document.getElementById('chat-peer-badge').textContent = 'E2EE · 在线直连';
+  loadChatMessages();
+}
+
+async function loadChatMessages() {
+  if (!selectedPeer) return;
+  const res = await api('/api/messages?peer=' + encodeURIComponent(selectedPeer));
+  const box = document.getElementById('chat-msgs');
+  const msgs = res.messages || [];
+  box.innerHTML = msgs.map(m => `
+    <div class="msg ${m.is_self ? 'me' : 'them'}">${esc(m.body)}</div>
+  `).join('') || '<div style="color:var(--muted);font-size:12px;">暂无本机历史消息（仅保存于你的本机 SQLite）</div>';
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendChat() {
+  const input = document.getElementById('chat-input');
+  const text = input.value.trim();
+  if (!selectedPeer) return toast('请先选择左侧在线好友');
+  if (!text) return;
+  input.value = '';
+  const res = await api('/api/send', 'POST', { peer_id: selectedPeer, text });
+  if (res.ok) {
+    toast('已发送 (via ' + res.via + ')');
+    await loadChatMessages();
+  } else {
+    toast('❌ ' + (res.error || '发送失败'));
+  }
+}
+
+async function loadDrafts() {
+  const dRes = await api('/api/drafts');
+  const drafts = dRes.drafts || [];
+  const dBox = document.getElementById('drafts-list');
+  if (!drafts.length) {
+    dBox.innerHTML = '<span style="color:var(--muted);font-size:13px;">当前没有待审批草稿。</span>';
+    return;
+  }
+  dBox.innerHTML = drafts.map(d => `
+    <div class="cli-item">
+      <div class="between">
+        <strong>#${esc(d.draft_id)} · 来自 ${esc(d.sender)}</strong>
+        <span class="badge blue">${esc(d.adapter_name)}</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin:6px 0;">收到：${esc(d.incoming_text)}</div>
+      <textarea id="draft-edit-${esc(d.draft_id)}" style="margin:6px 0;">${esc(d.draft_text)}</textarea>
+      <div class="row">
+        <button class="btn sm primary" onclick="approveDraft('${esc(d.draft_id)}')">批准并直发</button>
+        <button class="btn sm danger" onclick="rejectDraft('${esc(d.draft_id)}')">忽略</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function approveDraft(id) {
+  const edited = document.getElementById('draft-edit-' + id)?.value;
+  const res = await api('/api/drafts/' + encodeURIComponent(id) + '/approve', 'POST', { text: edited });
+  toast(res.message || (res.ok ? '已发送' : '发送失败'));
+  refreshChatAndStatus();
+}
+async function rejectDraft(id) {
+  const res = await api('/api/drafts/' + encodeURIComponent(id) + '/reject', 'POST', {});
+  toast(res.message || '已忽略');
+  refreshChatAndStatus();
+}
+
+async function loadLogs() {
+  const res = await api('/api/logs');
+  const box = document.getElementById('logs-box');
+  box.innerHTML = (res.logs || []).map(l => {
+    const t = new Date(l.ts * 1000).toLocaleTimeString();
+    const color = l.level === 'ERROR' ? '#f87171' : (l.level === 'WARN' ? '#facc15' : '#93c5fd');
+    return `<div><span style="color:#64748b;">[${t}]</span> <span style="color:${color};">${esc(l.level)}</span> ${esc(l.message)}</div>`;
+  }).join('') || '<span style="color:var(--muted);">暂无日志</span>';
+  box.scrollTop = box.scrollHeight;
+}
+
+// ---- Policy & Rules ----
 function renderRules(rules) {
   const box = document.getElementById('rules-container');
   const adapters = Object.keys((currentConfig?.cli?.adapters) || {});
   if (!rules.length) {
-    box.innerHTML = '<span style="color:var(--muted);font-size:13px;">暂无自定义规则，将全部按默认策略执行。</span>';
+    box.innerHTML = '<span style="color:var(--muted);font-size:13px;">暂无自定义规则。</span>';
     return;
   }
   box.innerHTML = rules.map((r, i) => `
@@ -525,55 +516,39 @@ function renderRules(rules) {
         <button class="btn sm danger" onclick="deleteRule(${i})">删除</button>
       </div>
       <div class="two-col">
-        <div><label>匹配发件人 (可选)</label><input class="r-sender" value="${esc(r.match_sender || '')}" placeholder="@boss:chat.example.com" /></div>
-        <div><label>匹配房间 ID (可选)</label><input class="r-room" value="${esc(r.match_room_id || '')}" placeholder="!room:chat.example.com" /></div>
+        <div><label>匹配对方 Peer ID (可选)</label><input class="r-sender" value="${esc(r.match_sender || '')}" placeholder="boss" /></div>
         <div><label>匹配消息正则 (可选)</label><input class="r-regex" value="${esc(r.match_regex || '')}" placeholder="开会|周报" /></div>
         <div>
           <label>执行等级</label>
-          <select class="r-level">
-            ${['L0','L1','L2','L3'].map(lv => `<option value="${lv}" ${r.level===lv?'selected':''}>${lv}</option>`).join('')}
-          </select>
+          <select class="r-level">${['L0','L1','L2','L3'].map(lv => `<option value="${lv}" ${r.level===lv?'selected':''}>${lv}</option>`).join('')}</select>
         </div>
         <div>
-          <label>指定 CLI (留空则用默认)</label>
+          <label>指定 CLI</label>
           <select class="r-adapter">
             <option value="">(沿用默认 CLI)</option>
             ${adapters.map(a => `<option value="${esc(a)}" ${r.adapter===a?'selected':''}>${esc(a)}</option>`).join('')}
           </select>
         </div>
-        <div><label>专属提示词 (可选)</label><input class="r-prompt" value="${esc(r.system_prompt || '')}" placeholder="留空则沿用默认提示词" /></div>
       </div>
+      <label>专属提示词 (可选)</label><input class="r-prompt" value="${esc(r.system_prompt || '')}" />
     </div>
   `).join('');
 }
-
 function collectRulesFromDOM() {
-  const nodes = document.querySelectorAll('#rules-container [data-rule-idx]');
-  return Array.from(nodes).map((n, idx) => ({
+  return Array.from(document.querySelectorAll('#rules-container [data-rule-idx]')).map((n, idx) => ({
     id: 'rule-' + (idx + 1),
     name: n.querySelector('.r-name').value.trim() || ('规则 ' + (idx + 1)),
     enabled: true,
     match_sender: n.querySelector('.r-sender').value.trim(),
-    match_room_id: n.querySelector('.r-room').value.trim(),
+    match_room_id: '',
     match_regex: n.querySelector('.r-regex').value.trim(),
     level: n.querySelector('.r-level').value,
     adapter: n.querySelector('.r-adapter').value,
     system_prompt: n.querySelector('.r-prompt').value.trim(),
   }));
 }
-
-function addRuleRow() {
-  const rules = collectRulesFromDOM();
-  rules.push({ name: '新规则', enabled: true, match_sender: '', match_room_id: '', match_regex: '', level: 'L2', adapter: '', system_prompt: '' });
-  renderRules(rules);
-}
-
-function deleteRule(idx) {
-  const rules = collectRulesFromDOM();
-  rules.splice(idx, 1);
-  renderRules(rules);
-}
-
+function addRuleRow() { const r = collectRulesFromDOM(); r.push({ name:'新规则', level:'L2' }); renderRules(r); }
+function deleteRule(i) { const r = collectRulesFromDOM(); r.splice(i, 1); renderRules(r); }
 async function savePolicyConfig() {
   if (!currentConfig) await loadConfigIntoForms();
   currentConfig.policy.default_level = document.getElementById('pol-default').value;
@@ -581,84 +556,45 @@ async function savePolicyConfig() {
   currentConfig.policy.auto_reply_cooldown_seconds = Number(document.getElementById('pol-cooldown').value || 0);
   currentConfig.policy.context_messages = Number(document.getElementById('pol-context').value || 0);
   currentConfig.policy.reply_prefix = document.getElementById('pol-prefix').value;
-  currentConfig.policy.urgent_keywords_escalate_to_L1 = document.getElementById('pol-keywords').value
-    .split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  currentConfig.policy.urgent_keywords_escalate_to_L1 = document.getElementById('pol-keywords').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
   currentConfig.policy.rules = collectRulesFromDOM();
   currentConfig.cli.active_adapter = document.getElementById('pol-adapter').value;
   currentConfig.cli.system_prompt = document.getElementById('pol-sysprompt').value;
   await api('/api/config', 'POST', currentConfig);
-  toast('策略配置已保存并热生效');
+  toast('策略已保存并热生效');
 }
-
-async function saveMatrixConfig() {
-  if (!currentConfig) await loadConfigIntoForms();
-  currentConfig.matrix.homeserver = document.getElementById('mx-hs').value.trim();
-  currentConfig.matrix.user_id = document.getElementById('mx-uid').value.trim();
-  currentConfig.matrix.device_id = document.getElementById('mx-device').value.trim();
-  currentConfig.matrix.access_token = document.getElementById('mx-token').value.trim();
-  currentConfig.matrix.approval_room_id = document.getElementById('mx-approval').value.trim();
-  currentConfig.matrix.sync_timeout_ms = Number(document.getElementById('mx-timeout').value || 30000);
-  currentConfig.matrix.auto_join_invites = document.getElementById('mx-autojoin').value === 'true';
-  await api('/api/config', 'POST', currentConfig);
-  toast('Matrix 连接配置已保存');
-}
-
-async function doMatrixLogin() {
-  const homeserver = document.getElementById('login-hs').value.trim();
-  const username = document.getElementById('login-user').value.trim();
-  const password = document.getElementById('login-pass').value;
-  if (!homeserver || !username || !password) return toast('请填完整 Homeserver、用户名和密码');
-  try {
-    const res = await api('/api/matrix-login', 'POST', { homeserver, username, password });
-    if (res.ok) {
-      toast('登录成功！已保存独立设备 Token (' + res.device_id + ')');
-      document.getElementById('login-pass').value = '';
-      await loadConfigIntoForms();
-    } else {
-      toast('登录失败：' + (res.error || '未知错误'));
-    }
-  } catch (e) {
-    toast('登录异常：' + e.message);
-  }
-}
-
 async function runRouteSim() {
   const sender = document.getElementById('sim-sender').value.trim();
-  const room_id = document.getElementById('sim-room').value.trim();
   const text = document.getElementById('sim-text').value.trim();
-  const res = await api('/api/route-test', 'POST', { sender, room_id, text });
-  document.getElementById('sim-result').textContent =
-    `[${res.level}] CLI=${res.adapter || '无'} | ${res.reason}`;
+  const res = await api('/api/route-test', 'POST', { sender, room_id: sender, text });
+  document.getElementById('sim-result').textContent = `[${res.level}] CLI=${res.adapter || '无'} | ${res.reason}`;
 }
 
+// ---- CLI Scanner ----
 async function scanClis() {
   const list = document.getElementById('cli-list');
   list.innerHTML = '<div class="card">正在扫描本机 PATH 与本地模型端口...</div>';
   const res = await api('/api/scan');
   lastScanItems = res.items || [];
   list.innerHTML = lastScanItems.map((it, idx) => {
-    const badgeClass = it.status === 'ready' ? 'green' : (it.status === 'installed' ? 'yellow' : 'red');
-    const badgeText = it.status === 'ready' ? '已就绪' : (it.status === 'installed' ? '已安装·待实测' : '未安装');
-    const cmdPreview = it.input_mode.startsWith('http_')
-      ? `${it.input_mode} -> ${it.endpoint} (${it.model})`
-      : JSON.stringify(it.command);
+    const cls = it.status === 'ready' ? 'green' : (it.status === 'installed' ? 'yellow' : 'red');
+    const txt = it.status === 'ready' ? '已就绪' : (it.status === 'installed' ? '已安装·待实测' : '未安装');
+    const preview = it.input_mode.startsWith('http_') ? `${it.input_mode} -> ${it.endpoint} (${it.model})` : JSON.stringify(it.command);
     return `
       <div class="cli-item">
         <div class="between">
           <div class="row">
             <strong>${esc(it.display_name)}</strong>
-            <span class="badge ${badgeClass}">${badgeText}</span>
+            <span class="badge ${cls}">${txt}</span>
             ${it.active ? '<span class="badge blue">当前默认</span>' : ''}
-            ${it.configured ? '<span class="badge">已加入配置</span>' : ''}
           </div>
           <div class="row">
             ${it.installed ? `<button class="btn sm" onclick="testCli(${idx})">测试调用</button>` : ''}
             ${it.installed ? `<button class="btn sm primary" onclick="addScannedCli(${idx}, true)">加入并设为默认</button>` : ''}
-            ${it.installed && !it.configured ? `<button class="btn sm" onclick="addScannedCli(${idx}, false)">仅加入</button>` : ''}
           </div>
         </div>
         <div style="margin-top:8px;font-size:12px;color:var(--muted);">
-          <div>命令/接口：<code>${esc(cmdPreview)}</code></div>
+          <div>命令/接口：<code>${esc(preview)}</code></div>
           ${it.path ? `<div style="margin-top:4px;">路径：<code>${esc(it.path)}</code> ${it.version ? '· ' + esc(it.version) : ''}</div>` : ''}
           <div style="margin-top:4px;">说明：${esc(it.note || it.reason)}</div>
         </div>
@@ -667,55 +603,35 @@ async function scanClis() {
     `;
   }).join('');
 }
-
 async function testCli(idx) {
   const it = lastScanItems[idx];
   const box = document.getElementById('test-box-' + idx);
   box.style.display = 'block';
   box.textContent = '正在沙箱中执行真实探针测试...';
-  const payload = {
-    command: it.command,
-    input_mode: it.input_mode,
-    endpoint: it.endpoint || '',
-    model: it.model || '',
-    prompt: '请只回复两个字：正常',
-    timeout_seconds: 30,
-  };
-  const res = await api('/api/test-cli', 'POST', payload);
-  if (res.ok) {
-    box.style.borderColor = 'rgba(34,197,94,0.4)';
-    box.textContent = `✅ 测试成功 (${res.elapsed_ms}ms)\n输出：${res.output}`;
-  } else {
-    box.style.borderColor = 'rgba(239,68,68,0.4)';
-    box.textContent = `❌ 测试失败 (${res.status}, ${res.elapsed_ms}ms)\n错误：${res.error}`;
-  }
+  const res = await api('/api/test-cli', 'POST', {
+    command: it.command, input_mode: it.input_mode, endpoint: it.endpoint || '', model: it.model || '',
+    prompt: '请只回复两个字：正常', timeout_seconds: 30,
+  });
+  box.style.borderColor = res.ok ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)';
+  box.textContent = res.ok ? `✅ 测试成功 (${res.elapsed_ms}ms)\n输出：${res.output}` : `❌ 测试失败 (${res.status})\n错误：${res.error}`;
 }
-
 async function addScannedCli(idx, setDefault) {
   const it = lastScanItems[idx];
   if (!currentConfig) await loadConfigIntoForms();
-  const entry = {
-    display_name: it.display_name,
-    command: it.command || [],
-    input_mode: it.input_mode,
-    sandbox: true,
-  };
+  const entry = { display_name: it.display_name, command: it.command || [], input_mode: it.input_mode, sandbox: true };
   if (it.endpoint) entry.endpoint = it.endpoint;
   if (it.model) entry.model = it.model;
   currentConfig.cli.adapters[it.name] = entry;
   if (setDefault) currentConfig.cli.active_adapter = it.name;
   await api('/api/config', 'POST', currentConfig);
-  toast(setDefault ? `已加入 ${it.name} 并设为默认 CLI` : `已加入 ${it.name}`);
+  toast(`已加入 ${it.name}`);
   scanClis();
 }
-
 function toggleCustomMode() {
-  const mode = document.getElementById('custom-mode').value;
-  const isHttp = mode.startsWith('http_');
+  const isHttp = document.getElementById('custom-mode').value.startsWith('http_');
   document.getElementById('custom-cli-fields').style.display = isHttp ? 'none' : 'block';
   document.getElementById('custom-http-fields').style.display = isHttp ? 'block' : 'none';
 }
-
 async function addCustomAdapter() {
   const name = document.getElementById('custom-name').value.trim();
   const mode = document.getElementById('custom-mode').value;
@@ -728,11 +644,8 @@ async function addCustomAdapter() {
     const key = document.getElementById('custom-apikey').value.trim();
     if (key) entry.api_key = key;
   } else {
-    try {
-      entry.command = JSON.parse(document.getElementById('custom-cmd').value);
-    } catch {
-      return toast('命令必须是合法的 JSON 字符串数组');
-    }
+    try { entry.command = JSON.parse(document.getElementById('custom-cmd').value); }
+    catch { return toast('命令必须是合法 JSON 数组'); }
   }
   currentConfig.cli.adapters[name] = entry;
   await api('/api/config', 'POST', currentConfig);
@@ -740,71 +653,10 @@ async function addCustomAdapter() {
   scanClis();
 }
 
-async function refreshOverview() {
-  const st = await api('/api/status');
-  const cards = [
-    { label: 'Matrix 连接状态', value: st.connected ? '🟢 已连接' : ('🟡 ' + (st.last_error || '未连接')) },
-    { label: '当前账号', value: st.user_id || '未登录' },
-    { label: '激活 CLI / 默认策略', value: `${st.active_adapter || '-'} · ${st.default_level || 'L2'}` },
-    { label: '待审批草稿', value: `${st.pending_drafts_count || 0} 条` },
-  ];
-  document.getElementById('status-cards').innerHTML = cards.map(c => `
-    <div class="card" style="margin-bottom:0;">
-      <div class="stat-label">${esc(c.label)}</div>
-      <div class="stat-value">${esc(c.value)}</div>
-    </div>
-  `).join('');
-
-  const dRes = await api('/api/drafts');
-  const drafts = dRes.drafts || [];
-  const dBox = document.getElementById('drafts-list');
-  if (!drafts.length) {
-    dBox.innerHTML = '<span style="color:var(--muted);font-size:13px;">当前没有待审批草稿。</span>';
-  } else {
-    dBox.innerHTML = drafts.map(d => `
-      <div class="cli-item">
-        <div class="between">
-          <strong>#${esc(d.draft_id)} · 来自 ${esc(d.sender)}</strong>
-          <span class="badge blue">${esc(d.adapter_name)}</span>
-        </div>
-        <div style="font-size:12px;color:var(--muted);margin:6px 0;">收到：${esc(d.incoming_text)}</div>
-        <textarea id="draft-edit-${esc(d.draft_id)}" style="margin:6px 0;">${esc(d.draft_text)}</textarea>
-        <div class="row">
-          <button class="btn sm primary" onclick="approveDraft('${esc(d.draft_id)}')">批准并发送</button>
-          <button class="btn sm danger" onclick="rejectDraft('${esc(d.draft_id)}')">忽略</button>
-        </div>
-      </div>
-    `).join('');
-  }
-  await loadLogs();
-}
-
-async function approveDraft(id) {
-  const edited = document.getElementById('draft-edit-' + id)?.value;
-  const res = await api('/api/drafts/' + encodeURIComponent(id) + '/approve', 'POST', { text: edited });
-  toast(res.message || (res.ok ? '已发送' : '发送失败'));
-  refreshOverview();
-}
-
-async function rejectDraft(id) {
-  const res = await api('/api/drafts/' + encodeURIComponent(id) + '/reject', 'POST', {});
-  toast(res.message || '已忽略');
-  refreshOverview();
-}
-
-async function loadLogs() {
-  const res = await api('/api/logs');
-  const logs = res.logs || [];
-  const box = document.getElementById('logs-box');
-  box.innerHTML = logs.map(l => {
-    const t = new Date(l.ts * 1000).toLocaleTimeString();
-    const color = l.level === 'ERROR' ? '#f87171' : (l.level === 'WARN' ? '#facc15' : '#93c5fd');
-    return `<div><span style="color:#64748b;">[${t}]</span> <span style="color:${color};">${esc(l.level)}</span> ${esc(l.message)}</div>`;
-  }).join('') || '<span style="color:var(--muted);">暂无日志</span>';
-  box.scrollTop = box.scrollHeight;
-}
-
-loadConfigIntoForms().then(refreshOverview);
+loadConfigIntoForms().then(refreshChatAndStatus);
+setInterval(() => {
+  if (document.getElementById('view-chat').classList.contains('active')) refreshChatAndStatus();
+}, 4000);
 </script>
 </body>
 </html>
@@ -812,13 +664,13 @@ loadConfigIntoForms().then(refreshOverview);
 
 
 class WebPanelServer:
-    """Localhost-only HTTP server serving the Orca-style config panel and JSON API."""
+    """Localhost-only HTTP server serving P2P chat, approval UI, and Orca-style CLI config panel."""
 
     def __init__(
         self,
         config_manager: ConfigManager,
         storage: Storage,
-        agent: MatrixAgent | None = None,
+        agent: P2PAgent | None = None,
         *,
         host: str = "127.0.0.1",
         port: int = 8787,
@@ -868,7 +720,7 @@ class WebPanelServer:
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
 
-                if path == "/" or path == "/index.html":
+                if path in ("/", "/index.html"):
                     self._send_html(HTML_PAGE)
                     return
 
@@ -888,10 +740,12 @@ class WebPanelServer:
                         cfg = panel.config_manager.get()
                         self._send_json(
                             {
+                                "mode": "p2p-zero-storage",
                                 "running": False,
                                 "connected": False,
-                                "user_id": cfg.get("matrix", {}).get("user_id", ""),
-                                "homeserver": cfg.get("matrix", {}).get("homeserver", ""),
+                                "peer_id": cfg.get("p2p", {}).get("peer_id", ""),
+                                "online_peers_count": 0,
+                                "online_peers": [],
                                 "active_adapter": cfg.get("cli", {}).get("active_adapter", ""),
                                 "default_level": cfg.get("policy", {}).get("default_level", "L2"),
                                 "pending_drafts_count": len(panel.storage.list_drafts("pending")),
@@ -911,12 +765,18 @@ class WebPanelServer:
                     self._send_json({"drafts": panel.storage.list_drafts(status=status, limit=50)})
                     return
 
+                if path == "/api/messages":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    peer = qs.get("peer", [""])[0]
+                    msgs = panel.storage.get_room_context(peer, limit=50) if peer else []
+                    self._send_json({"messages": msgs})
+                    return
+
                 self._send_json({"error": "Not Found"}, status=HTTPStatus.NOT_FOUND)
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
-
                 try:
                     body = self._read_json()
                 except Exception as exc:
@@ -924,8 +784,19 @@ class WebPanelServer:
                     return
 
                 if path == "/api/config":
+                    old_p2p = panel.config_manager.get().get("p2p", {})
                     saved = panel.config_manager.save(body)
+                    if panel.agent and saved.get("p2p") != old_p2p:
+                        panel.agent.reload_p2p_config()
                     self._send_json({"ok": True, "config": saved})
+                    return
+
+                if path == "/api/send":
+                    if not panel.agent:
+                        self._send_json({"ok": False, "error": "P2P 引擎未启动"}, status=400)
+                        return
+                    res = panel.agent.send_user_message(str(body.get("peer_id", "")), str(body.get("text", "")))
+                    self._send_json(res, status=200 if res.get("ok") else 400)
                     return
 
                 if path == "/api/test-cli":
@@ -938,8 +809,7 @@ class WebPanelServer:
                     }
                     prompt = str(body.get("prompt") or "请只回复两个字：正常")
                     timeout = int(body.get("timeout_seconds", 30) or 30)
-                    res = invoke_adapter(adapter_cfg, prompt, timeout_seconds=timeout)
-                    self._send_json(res)
+                    self._send_json(invoke_adapter(adapter_cfg, prompt, timeout_seconds=timeout))
                     return
 
                 if path == "/api/route-test":
@@ -947,45 +817,18 @@ class WebPanelServer:
                     dec = panel.policy.evaluate(
                         cfg,
                         sender=str(body.get("sender", "")),
-                        room_id=str(body.get("room_id", "")),
+                        room_id=str(body.get("room_id") or body.get("sender", "")),
                         text=str(body.get("text", "")),
                         dry_run=True,
                     )
                     self._send_json(dec.to_dict())
                     return
 
-                if path == "/api/matrix-login":
-                    hs = str(body.get("homeserver", "")).strip()
-                    user = str(body.get("username", "")).strip()
-                    pw = str(body.get("password", ""))
-                    if not hs or not user or not pw:
-                        self._send_json({"ok": False, "error": "缺少 homeserver / username / password"}, status=400)
-                        return
-                    try:
-                        cli = MatrixHttpClient(hs)
-                        res = cli.login_password(user, pw)
-                        cfg = panel.config_manager.get()
-                        cfg["matrix"]["homeserver"] = hs.rstrip("/")
-                        cfg["matrix"]["user_id"] = str(res.get("user_id", user))
-                        cfg["matrix"]["access_token"] = str(res.get("access_token", ""))
-                        cfg["matrix"]["device_id"] = str(res.get("device_id", ""))
-                        panel.config_manager.save(cfg)
-                        self._send_json(
-                            {
-                                "ok": True,
-                                "user_id": cfg["matrix"]["user_id"],
-                                "device_id": cfg["matrix"]["device_id"],
-                            }
-                        )
-                    except MatrixError as exc:
-                        self._send_json({"ok": False, "error": str(exc)}, status=400)
-                    return
-
                 if path.startswith("/api/drafts/") and path.endswith("/approve"):
                     draft_id = urllib.parse.unquote(path[len("/api/drafts/") : -len("/approve")])
                     edited = body.get("text")
                     if not panel.agent:
-                        self._send_json({"ok": False, "message": "Agent 未运行，无法发送"}, status=400)
+                        self._send_json({"ok": False, "message": "Agent 未运行"}, status=400)
                         return
                     ok, msg = panel.agent.approve_draft(draft_id, edited_text=edited)
                     self._send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
@@ -1009,7 +852,7 @@ class WebPanelServer:
         self._httpd = ThreadingHTTPServer((self.host, self.port), self._build_handler())
         actual_port = int(self._httpd.server_address[1])
         self.port = actual_port
-        self._thread = threading.Thread(target=self._httpd.serve_forever, name="matrix-web-panel", daemon=True)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="p2p-web-panel", daemon=True)
         self._thread.start()
         return actual_port
 

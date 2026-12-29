@@ -1,13 +1,12 @@
 {
-  "matrix": {
-    "homeserver": "https://chat.example.com",
-    "user_id": "@alice:chat.example.com",
-    "access_token": "REPLACE_WITH_YOUR_ACCESS_TOKEN",
-    "device_id": "",
-    "approval_room_id": "",
-    "auto_join_invites": true,
-    "sync_timeout_ms": 30000,
-    "e2e_enabled": false
+  "p2p": {
+    "signaling_url": "wss://ai-biao.com/p2p/ws",
+    "network_token": "REPLACE_WITH_CIRCLE_TOKEN",
+    "peer_id": "jim",
+    "display_name": "Jim",
+    "e2ee_passphrase": "REPLACE_WITH_E2EE_PASSPHRASE",
+    "direct_port": 0,
+    "prefer_direct": true
   },
   "policy": {
     "default_level": "L2",
@@ -25,15 +24,15 @@
       "身份证"
     ],
     "sender_overrides": {
-      "@boss:chat.example.com": "L1",
-      "@assistant-test:chat.example.com": "L3"
+      "boss": "L1",
+      "test-bot": "L3"
     },
     "rules": [
       {
         "id": "rule-boss",
         "name": "重要联系人强制人工",
         "enabled": true,
-        "match_sender": "@boss:chat.example.com",
+        "match_sender": "boss",
         "match_room_id": "",
         "match_regex": "",
         "level": "L1",
@@ -42,9 +41,9 @@
       },
       {
         "id": "rule-test-auto",
-        "name": "测试账号自动回复",
+        "name": "测试节点自动回复",
         "enabled": true,
-        "match_sender": "@assistant-test:chat.example.com",
+        "match_sender": "test-bot",
         "match_room_id": "",
         "match_regex": "",
         "level": "L3",

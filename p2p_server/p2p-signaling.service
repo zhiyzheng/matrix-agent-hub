@@ -1,0 +1,17 @@
+[Unit]
+Description=AgentLink P2P Zero-Storage Signaling Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/p2p-agent-hub
+EnvironmentFile=/opt/p2p-agent-hub/.env
+ExecStart=/usr/bin/python3 /opt/p2p-agent-hub/server.py --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=3
+MemoryMax=128M
+CPUQuota=20%
+
+[Install]
+WantedBy=multi-user.target

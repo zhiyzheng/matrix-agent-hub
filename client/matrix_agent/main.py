@@ -1,16 +1,15 @@
-"""Unified CLI entrypoint for Matrix Agent Hub (Agent + Local Web Panel + Autostart installer)."""
+"""Unified CLI entrypoint for AgentLink P2P Hub (P2P Agent + Local Web Panel + Autostart)."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import platform
 import signal
 import sys
 import time
 from pathlib import Path
 
-from .agent import MatrixAgent
+from .agent import P2PAgent
 from .cli_adapters import scan_local_clis
 from .config import ConfigManager
 from .storage import Storage
@@ -29,7 +28,7 @@ def _install_autostart(client_dir: Path, config_path: Path) -> None:
     if system == "Darwin":
         plist_dir = Path.home() / "Library" / "LaunchAgents"
         plist_dir.mkdir(parents=True, exist_ok=True)
-        plist_path = plist_dir / "com.matrix.agent.hub.plist"
+        plist_path = plist_dir / "com.agentlink.p2p.hub.plist"
         log_out = client_dir / "data" / "agent.stdout.log"
         log_err = client_dir / "data" / "agent.stderr.log"
         log_out.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +37,7 @@ def _install_autostart(client_dir: Path, config_path: Path) -> None:
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.matrix.agent.hub</string>
+  <string>com.agentlink.p2p.hub</string>
   <key>ProgramArguments</key>
   <array>
     <string>{python_bin}</string>
@@ -62,13 +61,12 @@ def _install_autostart(client_dir: Path, config_path: Path) -> None:
         plist_path.write_text(content, encoding="utf-8")
         print(f"[OK] 已生成 macOS launchd 配置：{plist_path}")
         print(f"启动命令：launchctl load -w {plist_path}")
-        print(f"停止命令：launchctl unload {plist_path}")
     elif system == "Linux":
         unit_dir = Path.home() / ".config" / "systemd" / "user"
         unit_dir.mkdir(parents=True, exist_ok=True)
-        unit_path = unit_dir / "matrix-agent-hub.service"
+        unit_path = unit_dir / "agentlink-p2p-hub.service"
         content = f"""[Unit]
-Description=Matrix Agent Hub (Local Agent + Web Config Panel)
+Description=AgentLink P2P Hub (Local P2P Agent + Web Panel)
 After=network-online.target
 
 [Service]
@@ -83,7 +81,7 @@ WantedBy=default.target
 """
         unit_path.write_text(content, encoding="utf-8")
         print(f"[OK] 已生成 Linux systemd 用户服务：{unit_path}")
-        print("启动命令：systemctl --user daemon-reload && systemctl --user enable --now matrix-agent-hub")
+        print("启动命令：systemctl --user daemon-reload && systemctl --user enable --now agentlink-p2p-hub")
     else:
         bat_path = client_dir / "autostart" / "start_agent.bat"
         bat_path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,19 +90,18 @@ WantedBy=default.target
             encoding="utf-8",
         )
         print(f"[OK] 已生成 Windows 启动脚本：{bat_path}")
-        print("可将其快捷方式放入 shell:startup 实现开机自启。")
 
 
 def main(argv: list[str] | None = None) -> int:
     client_dir = _default_client_dir()
-    parser = argparse.ArgumentParser(description="Matrix Agent Hub — 端侧 Matrix AI 协同守护进程与本地配置台")
+    parser = argparse.ArgumentParser(description="AgentLink P2P Hub — 端到端加密聊天与本机 AI 协同控制台")
     parser.add_argument("--config", default=str(client_dir / "config.json"), help="config.json 路径")
-    parser.add_argument("--db", default=str(client_dir / "data" / "agent.db"), help="SQLite 数据库路径")
-    parser.add_argument("--port", type=int, default=0, help="覆盖本地 Web 配置台端口（默认读取配置 8787）")
-    parser.add_argument("--panel-only", action="store_true", help="仅启动本地 Web 配置台，不启动 Matrix 同步")
-    parser.add_argument("--agent-only", action="store_true", help="仅启动 Matrix Agent，不启动 Web 配置台")
-    parser.add_argument("--scan", action="store_true", help="扫描本机已安装的 CLI 与本地模型并打印结果")
-    parser.add_argument("--install-autostart", action="store_true", help="生成当前系统的开机自启配置")
+    parser.add_argument("--db", default=str(client_dir / "data" / "agent.db"), help="本机 SQLite 路径")
+    parser.add_argument("--port", type=int, default=0, help="覆盖本地 Web 面板端口（默认 8787）")
+    parser.add_argument("--panel-only", action="store_true", help="仅启动本地 Web 配置台")
+    parser.add_argument("--agent-only", action="store_true", help="仅启动 P2P Agent")
+    parser.add_argument("--scan", action="store_true", help="扫描本机已安装的 CLI 与本地模型")
+    parser.add_argument("--install-autostart", action="store_true", help="生成开机自启配置")
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
@@ -125,9 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     storage = Storage(Path(args.db).resolve())
     cfg = cfg_mgr.get()
 
-    agent: MatrixAgent | None = None
+    agent: P2PAgent | None = None
     if not args.panel_only:
-        agent = MatrixAgent(cfg_mgr, storage)
+        agent = P2PAgent(cfg_mgr, storage)
         agent.start()
 
     panel: WebPanelServer | None = None
@@ -136,10 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         port = args.port or int(cfg.get("panel", {}).get("port", 8787))
         panel = WebPanelServer(cfg_mgr, storage, agent=agent, host=host, port=port)
         actual_port = panel.start()
-        print(f"[Matrix Agent Hub] 本地 Web 配置台已启动：http://{host}:{actual_port}")
-
-    if agent:
-        print(f"[Matrix Agent Hub] 端侧 Agent 已启动（配置：{config_path}）")
+        print(f"[AgentLink P2P Hub] 本地控制台已启动：http://{host}:{actual_port}")
 
     stop = False
 
@@ -154,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         while not stop:
             time.sleep(0.5)
     finally:
-        print("\n[Matrix Agent Hub] 正在安全退出...")
+        print("\n[AgentLink P2P Hub] 正在安全退出...")
         if panel:
             panel.stop()
         if agent:
