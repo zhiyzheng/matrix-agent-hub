@@ -143,9 +143,11 @@ def resolve_binary(binary: str) -> str | None:
         return None
     if os.path.isabs(binary) and os.access(binary, os.X_OK):
         return binary
-    # Prefer current Python executable when running built-in python3 echo
+    # Prefer current Python executable when running from source (not frozen PyInstaller EXE)
     if binary == "python3":
-        return sys.executable or shutil.which("python3", path=build_augmented_path())
+        if not getattr(sys, "frozen", False) and sys.executable:
+            return sys.executable
+        return shutil.which("python3", path=build_augmented_path()) or shutil.which("python", path=build_augmented_path())
     return shutil.which(binary, path=build_augmented_path())
 
 
@@ -429,6 +431,8 @@ def invoke_adapter(
     env["PATH"] = build_augmented_path()
     env["NO_COLOR"] = "1"
     env["TERM"] = "dumb"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
 
     # Run inside a fresh empty temp directory so coding CLIs cannot accidentally read workspace secrets
     sandbox_dir = tempfile.mkdtemp(prefix="matrix_agent_sandbox_")
@@ -438,6 +442,8 @@ def invoke_adapter(
             input=stdin_data,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=max(1, int(timeout_seconds)),
             shell=False,
             cwd=sandbox_dir,
