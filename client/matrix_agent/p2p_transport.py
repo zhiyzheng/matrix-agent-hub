@@ -134,6 +134,7 @@ class P2PTransport:
         self.connected = False
         self.last_error = ""
         self.direct_url = ""
+        self._direct_port = 0
         self.peer_id = ""
         self.display_name = ""
         self.signaling_url = ""
@@ -197,6 +198,7 @@ class P2PTransport:
         try:
             self._direct_httpd = ThreadingHTTPServer(("0.0.0.0", port), DirectHandler)
             actual_port = int(self._direct_httpd.server_address[1])
+            self._direct_port = actual_port
             lan_ip = _detect_lan_ip()
             self.direct_url = f"http://{lan_ip}:{actual_port}/p2p/direct"
             self._direct_thread = threading.Thread(
@@ -309,6 +311,10 @@ class P2PTransport:
                 sock = self._ws_connect(self.signaling_url)
                 with self._ws_lock:
                     self._sock = sock
+
+                # Refresh LAN IP on every (re)connect so switching Wi-Fi restores direct P2P automatically
+                if self.prefer_direct and self._direct_port:
+                    self.direct_url = f"http://{_detect_lan_ip()}:{self._direct_port}/p2p/direct"
 
                 # Register online presence
                 self._send_ws_json(
