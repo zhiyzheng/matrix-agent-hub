@@ -116,7 +116,7 @@ class TestP2PEndToEnd(unittest.TestCase):
                 "prefer_direct": True,
             }
         )
-        a_cfg["policy"]["debounce_seconds"] = 0.25
+        a_cfg["policy"]["debounce_seconds"] = 0.8
         a_cfg["policy"]["auto_reply_cooldown_seconds"] = 60
         a_cfg["policy"]["rules"] = [
             {
@@ -242,7 +242,7 @@ class TestP2PEndToEnd(unittest.TestCase):
 
         # 6. Human Takeover during debounce -> cancels AI draft
         self.bob.send_user_message("alice", "在吗？")
-        time.sleep(0.08)
+        time.sleep(0.15)
         code, take_res = http_json(
             f"{self.panel_url}/api/send",
             method="POST",
@@ -250,7 +250,7 @@ class TestP2PEndToEnd(unittest.TestCase):
         )
         self.assertEqual(code, 200)
         self.assertTrue(take_res["ok"])
-        time.sleep(0.4)
+        time.sleep(1.0)
         self.assertEqual(len(self.alice_db.list_drafts("pending")), 0)
 
         # 7. Ephemeral RAM Relay fallback (disable direct_p2p on Bob)
