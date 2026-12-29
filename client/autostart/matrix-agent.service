@@ -1,0 +1,13 @@
+[Unit]
+Description=Matrix Agent Hub (Local Agent + Web Config Panel)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Matrix_IM/client
+ExecStart=/usr/bin/env python3 %h/Matrix_IM/client/run.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

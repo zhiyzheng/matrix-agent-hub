@@ -1,0 +1,78 @@
+{
+  "matrix": {
+    "homeserver": "https://chat.example.com",
+    "user_id": "@alice:chat.example.com",
+    "access_token": "REPLACE_WITH_YOUR_ACCESS_TOKEN",
+    "device_id": "",
+    "approval_room_id": "",
+    "auto_join_invites": true,
+    "sync_timeout_ms": 30000,
+    "e2e_enabled": false
+  },
+  "policy": {
+    "default_level": "L2",
+    "debounce_seconds": 6,
+    "context_messages": 10,
+    "auto_reply_cooldown_seconds": 30,
+    "urgent_keywords_escalate_to_L1": [
+      "转钱",
+      "借钱",
+      "验证码",
+      "密码",
+      "合同",
+      "报警",
+      "银行卡",
+      "身份证"
+    ],
+    "sender_overrides": {
+      "@boss:chat.example.com": "L1",
+      "@assistant-test:chat.example.com": "L3"
+    },
+    "rules": [
+      {
+        "id": "rule-boss",
+        "name": "重要联系人强制人工",
+        "enabled": true,
+        "match_sender": "@boss:chat.example.com",
+        "match_room_id": "",
+        "match_regex": "",
+        "level": "L1",
+        "adapter": "",
+        "system_prompt": ""
+      },
+      {
+        "id": "rule-test-auto",
+        "name": "测试账号自动回复",
+        "enabled": true,
+        "match_sender": "@assistant-test:chat.example.com",
+        "match_room_id": "",
+        "match_regex": "",
+        "level": "L3",
+        "adapter": "echo",
+        "system_prompt": ""
+      }
+    ],
+    "reply_prefix": ""
+  },
+  "cli": {
+    "active_adapter": "echo",
+    "timeout_seconds": 60,
+    "system_prompt": "你是用户的个人通信助手。请基于收到的对话上下文，用简洁、自然、礼貌的中文拟定回复。不要编造你不知道的事实，不要泄露其他联系人的信息。",
+    "adapters": {
+      "echo": {
+        "display_name": "Echo (本地模拟测试)",
+        "command": [
+          "python3",
+          "-c",
+          "import sys; msg = sys.stdin.read().strip(); lines = [l.strip() for l in msg.splitlines() if l.strip()]; hit = [l[3:].strip() for l in lines if l.startswith('内容:')]; text = hit[-1] if hit else (lines[-1] if lines else msg); print(f'[本地模拟回复] 已收到：{text}')"
+        ],
+        "input_mode": "stdin",
+        "sandbox": true
+      }
+    }
+  },
+  "panel": {
+    "host": "127.0.0.1",
+    "port": 8787
+  }
+}

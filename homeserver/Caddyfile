@@ -1,0 +1,46 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$MATRIX_DOMAIN}:443 {
+    # Matrix 客户端服务发现 (.well-known)
+    handle /.well-known/matrix/client {
+        header Content-Type application/json
+        header Access-Control-Allow-Origin *
+        respond `{"m.homeserver":{"base_url":"https://{$MATRIX_DOMAIN}"}}` 200
+    }
+
+    # Matrix 联邦服务发现 (.well-known)
+    handle /.well-known/matrix/server {
+        header Content-Type application/json
+        respond `{"m.server":"{$MATRIX_DOMAIN}:8448"}` 200
+    }
+
+    # 反向代理所有 Matrix Client-Server / Media / Federation API 到内部 Conduit
+    handle /_matrix/* {
+        reverse_proxy conduit:6167 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            # 支持长轮询 /sync（不提前超时断开）
+            flush_interval -1
+        }
+    }
+
+    # 根路径健康检查提示
+    handle {
+        header Content-Type text/plain; charset=utf-8
+        respond "Matrix Agent Hub Homeserver is running." 200
+    }
+}
+
+# 如开启 ALLOW_FEDERATION=true，需在云服务器安全组放行 8448 端口
+{$MATRIX_DOMAIN}:8448 {
+    reverse_proxy conduit:6167 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
