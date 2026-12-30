@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +21,10 @@ sys.path.insert(0, str(ROOT_DIR / "client"))
 sys.path.insert(0, str(ROOT_DIR / "p2p_server"))
 
 from matrix_agent.agent import P2PAgent
-from matrix_agent.config import ConfigManager
+from matrix_agent.config import ConfigManager, format_unique_peer_id, generate_user_code
 from matrix_agent.p2p_crypto import decrypt_envelope, encrypt_envelope
 from matrix_agent.storage import Storage
+from matrix_agent.updater import check_for_update, parse_version
 from matrix_agent.web_panel import WebPanelServer
 from server import P2PSignalingServer
 
@@ -94,6 +97,49 @@ class TestP2PCrypto(unittest.TestCase):
         tampered["ciphertext"] = "AAAA" + tampered["ciphertext"][4:]
         with self.assertRaises(ValueError):
             decrypt_envelope("my-secret-key", tampered)
+
+    def test_unique_user_code_prevents_name_collision(self) -> None:
+        c1 = generate_user_code()
+        c2 = generate_user_code()
+        self.assertEqual(len(c1), 6)
+        self.assertNotEqual(c1, c2)
+        self.assertEqual(format_unique_peer_id("jim", c1), f"jim#{c1}")
+        self.assertEqual(format_unique_peer_id("jim#abc123", c2), "jim#abc123")
+
+    def test_auto_update_checker(self) -> None:
+        self.assertGreater(parse_version("0.5.0"), parse_version("0.4.0"))
+
+        class ManifestHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                body = json.dumps(
+                    {
+                        "version": "9.9.9",
+                        "notes": "New release",
+                        "macos_url": "https://example.com/app.dmg",
+                        "windows_url": "https://example.com/app.exe",
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), ManifestHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = check_for_update("ws://127.0.0.1:8765/p2p/ws", manifest_url=f"http://127.0.0.1:{port}/latest.json")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["has_update"])
+            self.assertEqual(res["latest_version"], "9.9.9")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 class TestP2PEndToEnd(unittest.TestCase):
@@ -293,6 +339,40 @@ class TestP2PEndToEnd(unittest.TestCase):
         _, sig_st3 = http_json(f"http://127.0.0.1:{self.sig_port}/api/status")
         self.assertGreaterEqual(sig_st3["relayed_packets"], 1)
         self.assertEqual(sig_st3["disk_message_bytes"], 0)
+
+        # 7b. E2EE Image/File attachment transfer via Web Panel API (Alice -> Bob) & local download check
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"FAKE_IMAGE_BYTES_123456"
+        code, file_res = http_json(
+            f"{self.panel_url}/api/send-file",
+            method="POST",
+            body={
+                "peer_id": "bob",
+                "filename": "demo.png",
+                "mime": "image/png",
+                "data_b64": base64.b64encode(fake_png).decode("ascii"),
+                "caption": "看下这张图",
+            },
+        )
+        self.assertEqual(code, 200, file_res)
+        self.assertTrue(file_res["ok"])
+        time.sleep(0.25)
+        bob_msgs = self.bob_db.get_room_context("alice", limit=20)
+        att_msgs = [m for m in bob_msgs if m.get("attachment_name") == "demo.png"]
+        self.assertEqual(len(att_msgs), 1)
+        stored_file = att_msgs[0]["attachment_file"]
+        self.assertEqual((self.bob_db.attachments_dir / stored_file).read_bytes(), fake_png)
+
+        # Verify Alice can preview her own sent attachment via /api/attachments/<name>
+        alice_msgs = self.alice_db.get_room_context("bob", limit=20)
+        alice_att = [m for m in alice_msgs if m.get("attachment_name") == "demo.png"][0]
+        with urllib.request.urlopen(f"{self.panel_url}/api/attachments/{alice_att['attachment_file']}", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.read(), fake_png)
+
+        # Oversized file (>5MB) must be rejected cleanly
+        big_res = self.alice.send_user_attachment("bob", "huge.bin", "application/octet-stream", b"x" * (5 * 1024 * 1024 + 10))
+        self.assertFalse(big_res["ok"])
+        self.assertEqual(big_res["code"], "FILE_TOO_LARGE")
 
         # 8. Admin API: wrong password -> 401; valid password -> kick bob & rotate token!
         code, bad_auth = http_json(

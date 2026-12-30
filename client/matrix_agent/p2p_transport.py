@@ -21,6 +21,7 @@ from typing import Any, Callable
 from .p2p_crypto import decrypt_envelope, encrypt_envelope
 
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # 5 MB limit for E2EE image/file transfer
 
 
 def _is_usable_lan_ip(ip: str) -> bool:
@@ -110,10 +111,12 @@ class P2PTransport:
         self,
         *,
         on_message: Callable[[str, str, str, str], None],
+        on_attachment: Callable[[str, dict[str, Any], str, str], None] | None = None,
         on_presence: Callable[[list[dict[str, Any]]], None] | None = None,
         on_log: Callable[[str, str], None] | None = None,
     ) -> None:
         self._on_message = on_message
+        self._on_attachment = on_attachment
         self._on_presence = on_presence
         self._on_log = on_log or (lambda _lvl, _msg: None)
 
@@ -180,10 +183,10 @@ class P2PTransport:
                     sender = str(body.get("from", "")).strip()
                     msg_id = str(body.get("msg_id") or uuid.uuid4().hex)
                     envelope = body.get("envelope", {})
+                    if transport.friends and sender not in transport.friends:
+                        raise PermissionError(f"发件人 {sender} 不在好友白名单中")
                     plain = decrypt_envelope(transport.e2ee_passphrase, envelope)
-                    text = str(plain.get("text", "")).strip()
-                    if sender and text:
-                        transport._on_message(sender, text, msg_id, "direct_p2p")
+                    transport._dispatch_decrypted(sender, plain, msg_id, "direct_p2p")
                     resp = json.dumps({"ok": True, "via": "direct_p2p"}).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -397,17 +400,28 @@ class P2PTransport:
             msg_id = str(msg.get("msg_id") or uuid.uuid4().hex)
             envelope = msg.get("envelope", {})
             try:
+                if self.friends and sender not in self.friends:
+                    return
                 plain = decrypt_envelope(self.e2ee_passphrase, envelope)
-                text = str(plain.get("text", "")).strip()
-                if sender and text:
-                    # Send end-to-end peer_ack ONLY AFTER receiver actually decrypted the message!
-                    try:
-                        self._send_ws_json({"type": "peer_ack", "to": sender, "msg_id": msg_id})
-                    except Exception:
-                        pass
-                    self._on_message(sender, text, msg_id, "ephemeral_relay")
+                # Send end-to-end peer_ack ONLY AFTER receiver actually decrypted the message!
+                try:
+                    self._send_ws_json({"type": "peer_ack", "to": sender, "msg_id": msg_id})
+                except Exception:
+                    pass
+                self._dispatch_decrypted(sender, plain, msg_id, "ephemeral_relay")
             except Exception as exc:
                 self._on_log("ERROR", f"收到来自 {sender} 的密文但解密失败：{exc}")
+
+    def _dispatch_decrypted(self, sender: str, plain: dict[str, Any], msg_id: str, via: str) -> None:
+        if not sender:
+            return
+        kind = str(plain.get("kind", "text"))
+        if kind in ("image", "file") and self._on_attachment:
+            self._on_attachment(sender, plain, msg_id, via)
+            return
+        text = str(plain.get("text", "")).strip()
+        if text:
+            self._on_message(sender, text, msg_id, via)
 
     def _update_peers(self, peers: list[dict[str, Any]]) -> None:
         with self._peers_lock:
@@ -418,7 +432,38 @@ class P2PTransport:
 
     # ---- Sending (Direct P2P first -> Ephemeral RAM Relay -> Offline Reject) ----
     def send_message(self, target_peer_id: str, text: str) -> dict[str, Any]:
-        """Send an E2EE message to an online peer. Immediately fails if peer is offline."""
+        """Send an E2EE text message to an online peer. Immediately fails if peer is offline."""
+        return self._send_payload(target_peer_id, {"kind": "text", "text": text, "ts": time.time()})
+
+    def send_attachment(
+        self,
+        target_peer_id: str,
+        filename: str,
+        mime: str,
+        raw_bytes: bytes,
+        caption: str = "",
+    ) -> dict[str, Any]:
+        """Send an E2EE image/file (<= 5MB) directly or via ephemeral RAM relay."""
+        if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            return {
+                "ok": False,
+                "code": "FILE_TOO_LARGE",
+                "via": "",
+                "error": f"单文件不能超过 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB",
+            }
+        kind = "image" if mime.startswith("image/") else "file"
+        payload = {
+            "kind": kind,
+            "filename": filename,
+            "mime": mime or "application/octet-stream",
+            "size": len(raw_bytes),
+            "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+            "text": caption.strip(),
+            "ts": time.time(),
+        }
+        return self._send_payload(target_peer_id, payload, timeout=8.0)
+
+    def _send_payload(self, target_peer_id: str, payload_obj: dict[str, Any], timeout: float = 3.5) -> dict[str, Any]:
         if not self.connected:
             return {"ok": False, "code": "SELF_OFFLINE", "via": "", "error": "本机未连接信令服务器"}
 
@@ -429,11 +474,11 @@ class P2PTransport:
                 "ok": False,
                 "code": "PEER_OFFLINE",
                 "via": "",
-                "error": f"对方 ({target_peer_id}) 当前离线，P2P 模式下不暂存离线消息",
+                "error": f"对方 ({target_peer_id}) 当前离线或不在互信白名单内，P2P 模式下不暂存离线消息",
             }
 
         msg_id = uuid.uuid4().hex[:10]
-        envelope = encrypt_envelope(self.e2ee_passphrase, {"text": text, "ts": time.time()})
+        envelope = encrypt_envelope(self.e2ee_passphrase, payload_obj)
 
         # 1. Try Direct P2P first (zero cloud traffic, bypassing any system HTTP proxy!)
         target_direct = str(target.get("direct_url", "")).strip()
@@ -447,7 +492,7 @@ class P2PTransport:
                     method="POST",
                 )
                 no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                with no_proxy_opener.open(req, timeout=1.2) as resp:
+                with no_proxy_opener.open(req, timeout=max(1.5, timeout)) as resp:
                     if resp.status == 200:
                         return {"ok": True, "code": "OK", "via": "direct_p2p", "ack": "peer_e2e", "msg_id": msg_id}
             except Exception:
@@ -468,12 +513,12 @@ class P2PTransport:
                     "envelope": envelope,
                 }
             )
-            if not evt.wait(timeout=3.5):
+            if not evt.wait(timeout=timeout):
                 return {
                     "ok": False,
                     "code": "DELIVERY_UNCONFIRMED",
                     "via": "ephemeral_relay",
-                    "error": "3.5 秒内未收到对方设备确认回执（对方可能正在切网或已掉线），请稍后重发",
+                    "error": f"{timeout} 秒内未收到对方设备确认回执（对方可能正在切网或已掉线），请稍后重发",
                 }
             if holder.get("type") in ("peer_ack", "delivery_ack"):
                 return {"ok": True, "code": "OK", "via": "ephemeral_relay", "ack": "peer_e2e", "msg_id": msg_id}

@@ -5,24 +5,43 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import socket
 import tempfile
 from pathlib import Path
 from typing import Any
 
 
-def _default_peer_id() -> str:
+def _default_base_name() -> str:
     host = socket.gethostname().split(".")[0].lower()
     clean = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in host).strip("-")
-    return clean or "my-node"
+    return clean or "node"
+
+
+def generate_user_code() -> str:
+    """Generate a unique 6-character hex user code to prevent display-name collisions."""
+    return secrets.token_hex(3)
+
+
+def format_unique_peer_id(name_or_id: str, user_code: str) -> str:
+    raw = name_or_id.strip()
+    if "#" in raw:
+        base, code = raw.rsplit("#", 1)
+        base = base.strip() or _default_base_name()
+        code = code.strip().lower() or user_code
+        return f"{base}#{code}"
+    base = raw or _default_base_name()
+    return f"{base}#{user_code}"
 
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "p2p": {
         "signaling_url": "wss://ai-biao.com/p2p/ws",
+        "update_manifest_url": "",
         "network_token": "",
-        "peer_id": _default_peer_id(),
-        "display_name": _default_peer_id(),
+        "user_code": "",
+        "peer_id": "",
+        "display_name": "",
         "e2ee_passphrase": "",
         "friends": [],
         "direct_port": 0,
@@ -108,6 +127,21 @@ class ConfigManager:
             if source == self.config_path:
                 self._mtime = self.config_path.stat().st_mtime
         merged = _deep_merge(DEFAULT_CONFIG, raw)
+        # Ensure persistent unique user_code & peer_id (<name>#<code>) to avoid name collisions
+        p2p = merged["p2p"]
+        code = str(p2p.get("user_code", "")).strip().lower()
+        existing_pid = str(p2p.get("peer_id", "")).strip()
+        if not code:
+            if "#" in existing_pid:
+                code = existing_pid.rsplit("#", 1)[1].strip().lower() or generate_user_code()
+            else:
+                code = generate_user_code()
+            p2p["user_code"] = code
+        if not existing_pid:
+            base = str(p2p.get("display_name", "")).strip() or _default_base_name()
+            p2p["peer_id"] = format_unique_peer_id(base, code)
+        if not str(p2p.get("display_name", "")).strip():
+            p2p["display_name"] = p2p["peer_id"].split("#", 1)[0]
         if not merged["cli"].get("adapters"):
             merged["cli"]["adapters"] = copy.deepcopy(DEFAULT_CONFIG["cli"]["adapters"])
         self._cache = merged

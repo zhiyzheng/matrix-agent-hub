@@ -21,6 +21,9 @@ class Storage:
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self.attachments_dir = (
+            Path(db_path).parent / "attachments" if str(db_path) != ":memory:" else Path(os.getcwd()) / ".tmp_attachments"
+        )
         self._init_schema()
         if str(db_path) != ":memory:" and self.db_path.exists():
             try:
@@ -78,6 +81,16 @@ class Storage:
                 );
                 """
             )
+            # Seamless migration for attachment columns on existing SQLite DBs
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(room_messages)").fetchall()}
+            for col_name, col_def in (
+                ("attachment_name", "TEXT NOT NULL DEFAULT ''"),
+                ("attachment_mime", "TEXT NOT NULL DEFAULT ''"),
+                ("attachment_size", "INTEGER NOT NULL DEFAULT 0"),
+                ("attachment_file", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in cols:
+                    self._conn.execute(f"ALTER TABLE room_messages ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def close(self) -> None:
@@ -101,15 +114,56 @@ class Storage:
             )
             self._conn.commit()
 
-    # ---- Scoped Room Messages (Per-Room Context Isolation) ----
-    def record_message(self, room_id: str, event_id: str, sender: str, body: str, is_self: bool) -> None:
+    # ---- Scoped Room Messages & Local Attachments (Per-Room Context Isolation) ----
+    def save_attachment(self, msg_id: str, filename: str, raw_bytes: bytes) -> str:
+        """Persist an E2EE-decrypted image/file strictly on the local device."""
+        self.attachments_dir.mkdir(parents=True, exist_ok=True)
+        safe_base = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in Path(filename).name).strip("._")
+        if not safe_base:
+            safe_base = "file.bin"
+        stored_name = f"{msg_id}_{safe_base}"
+        target = self.attachments_dir / stored_name
+        target.write_bytes(raw_bytes)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        return stored_name
+
+    def record_message(
+        self,
+        room_id: str,
+        event_id: str,
+        sender: str,
+        body: str,
+        is_self: bool,
+        *,
+        attachment_name: str = "",
+        attachment_mime: str = "",
+        attachment_size: int = 0,
+        attachment_file: str = "",
+    ) -> None:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR IGNORE INTO room_messages(room_id, event_id, sender, body, is_self, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO room_messages(
+                    room_id, event_id, sender, body, is_self, created_at,
+                    attachment_name, attachment_mime, attachment_size, attachment_file
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (room_id, event_id or f"local-{uuid.uuid4().hex}", sender, body, 1 if is_self else 0, time.time()),
+                (
+                    room_id,
+                    event_id or f"local-{uuid.uuid4().hex}",
+                    sender,
+                    body,
+                    1 if is_self else 0,
+                    time.time(),
+                    attachment_name,
+                    attachment_mime,
+                    int(attachment_size or 0),
+                    attachment_file,
+                ),
             )
             self._conn.commit()
 
@@ -119,7 +173,8 @@ class Storage:
         with self._lock:
             rows = self._conn.execute(
                 """
-                SELECT sender, body, is_self, created_at
+                SELECT sender, body, is_self, created_at,
+                       attachment_name, attachment_mime, attachment_size, attachment_file
                 FROM room_messages
                 WHERE room_id = ?
                 ORDER BY id DESC

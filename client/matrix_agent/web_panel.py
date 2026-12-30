@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
+import os
 import threading
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .agent import P2PAgent
 from .cli_adapters import invoke_adapter, scan_local_clis
-from .config import ConfigManager
+from .config import ConfigManager, format_unique_peer_id, generate_user_code
 from .policy import PolicyEngine
 from .storage import Storage
+from .updater import check_for_update, download_and_launch_update
 
 HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -121,6 +126,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .msg { max-width: 78%; padding: 8px 12px; border-radius: 10px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
     .msg.me { align-self: flex-end; background: #1d4ed8; color: #fff; }
     .msg.them { align-self: flex-start; background: #1e2433; border: 1px solid var(--border); }
+    .msg img { max-width: 240px; max-height: 220px; border-radius: 7px; display: block; margin-top: 6px; cursor: pointer; }
+    .msg a.file-link { color: #93c5fd; text-decoration: underline; display: inline-block; margin-top: 4px; font-family: var(--mono); font-size: 12px; }
+    .update-banner { display:none; background: rgba(59,130,246,0.14); border: 1px solid rgba(59,130,246,0.4); border-radius: 9px; padding: 10px 14px; margin-bottom: 14px; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .toast { position: fixed; right: 22px; bottom: 22px; background: #1e293b; border: 1px solid #334155; color: #f8fafc; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 999; }
     @media (max-width: 820px) {
@@ -140,9 +148,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <button class="nav-btn" onclick="switchView('clis', this)">CLI 扫描与接入</button>
     <button class="nav-btn" onclick="switchView('policy', this)">策略与多规则路由</button>
     <button class="nav-btn" onclick="switchView('p2p', this)">P2P 节点与信令设置</button>
+    <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border);">
+      <div id="ver-label" style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-bottom:8px;">v0.4.0</div>
+      <button class="btn sm" style="width:100%;" onclick="checkUpdate(false)">检查新版本</button>
+    </div>
   </aside>
 
   <main>
+    <div id="update-banner" class="update-banner between">
+      <div id="update-text" style="font-size:13px;"></div>
+      <button class="btn sm primary" id="update-btn" onclick="applyUpdate()">一键下载更新</button>
+    </div>
     <!-- 1. P2P Chat & Approval -->
     <section id="view-chat" class="view active">
       <div class="between">
@@ -166,7 +182,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </div>
           <div class="chat-msgs" id="chat-msgs"></div>
           <div class="row">
-            <input id="chat-input" placeholder="输入消息并回车发送（若在 AI 防抖期内亲自回复，将自动取消 AI 拟稿）" onkeydown="if(event.key==='Enter') sendChat()" />
+            <input type="file" id="chat-file" style="display:none;" onchange="sendFile(this)" />
+            <button class="btn" onclick="document.getElementById('chat-file').click()" title="发送图片或文件（<=5MB，端到端加密）">📎 图片/文件</button>
+            <input id="chat-input" style="flex:1;" placeholder="输入消息并回车发送（若在 AI 防抖期内亲自回复，将自动取消 AI 拟稿）" onkeydown="if(event.key==='Enter') sendChat()" />
             <button class="btn primary" onclick="sendChat()">发送</button>
           </div>
         </div>
@@ -295,7 +313,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="two-col">
           <div><label>信令服务器地址 (WSS / WS)</label><input id="p2p-url" placeholder="wss://ai-biao.com/p2p/ws" /></div>
           <div><label>圈子准入口令 (Network Token)</label><input id="p2p-token" type="password" /></div>
-          <div><label>本机节点 ID (Peer ID，如 jim)</label><input id="p2p-id" /></div>
+          <div>
+            <label>本机唯一 ID（自动带 6 位唯一编号，防重名）</label>
+            <div class="row">
+              <input id="p2p-id" style="flex:1;" placeholder="jim#a3f92c" />
+              <button class="btn sm" onclick="copyMyId()">复制 ID</button>
+            </div>
+          </div>
           <div><label>昵称 (Display Name)</label><input id="p2p-name" /></div>
           <div><label>端到端加密口令 (E2EE Passphrase，双方须一致)</label><input id="p2p-key" type="password" /></div>
           <div>
@@ -438,10 +462,89 @@ async function loadChatMessages() {
   const res = await api('/api/messages?peer=' + encodeURIComponent(selectedPeer));
   const box = document.getElementById('chat-msgs');
   const msgs = res.messages || [];
-  box.innerHTML = msgs.map(m => `
-    <div class="msg ${m.is_self ? 'me' : 'them'}">${esc(m.body)}</div>
-  `).join('') || '<div style="color:var(--muted);font-size:12px;">暂无本机历史消息（仅保存于你的本机 SQLite）</div>';
+  box.innerHTML = msgs.map(m => {
+    let attHtml = '';
+    if (m.attachment_file) {
+      const url = '/api/attachments/' + encodeURIComponent(m.attachment_file);
+      const sizeKb = Math.max(1, Math.round((m.attachment_size || 0) / 1024));
+      if ((m.attachment_mime || '').startsWith('image/')) {
+        attHtml = `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(m.attachment_name)}" /></a>`;
+      } else {
+        attHtml = `<a class="file-link" href="${url}" download="${esc(m.attachment_name)}">📎 ${esc(m.attachment_name)} (${sizeKb} KB)</a>`;
+      }
+    }
+    return `<div class="msg ${m.is_self ? 'me' : 'them'}">${esc(m.body)}${attHtml}</div>`;
+  }).join('') || '<div style="color:var(--muted);font-size:12px;">暂无本机历史消息（仅保存于你的本机 SQLite）</div>';
   box.scrollTop = box.scrollHeight;
+}
+
+async function sendFile(inputEl) {
+  const file = inputEl.files && inputEl.files[0];
+  inputEl.value = '';
+  if (!file) return;
+  if (!selectedPeer) return toast('请先选择左侧在线好友');
+  if (file.size > 5 * 1024 * 1024) return toast('单文件不能超过 5 MB');
+  toast('正在端到端加密发送 ' + file.name + ' ...');
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const dataUrl = String(reader.result || '');
+    const b64 = dataUrl.includes(',') ? dataUrl.split(',', 2)[1] : dataUrl;
+    const res = await api('/api/send-file', 'POST', {
+      peer_id: selectedPeer,
+      filename: file.name,
+      mime: file.type || 'application/octet-stream',
+      data_b64: b64,
+      caption: '',
+    });
+    if (res.ok) {
+      toast('附件已发送 (via ' + res.via + ')');
+      await loadChatMessages();
+    } else {
+      toast('❌ ' + (res.error || '发送附件失败'));
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+function copyMyId() {
+  const val = document.getElementById('p2p-id').value.trim();
+  if (!val) return;
+  navigator.clipboard?.writeText(val).then(() => toast('已复制唯一 ID：' + val)).catch(() => toast(val));
+}
+
+let latestUpdateInfo = null;
+async function checkUpdate(silent = true) {
+  try {
+    const res = await api('/api/check-update');
+    document.getElementById('ver-label').textContent = 'v' + (res.current_version || '0.4.0');
+    if (res.ok && res.has_update) {
+      latestUpdateInfo = res;
+      document.getElementById('update-text').textContent =
+        `🚀 发现新版本 v${res.latest_version}（当前 v${res.current_version}）：${res.notes || '包含体验与安全更新'}`;
+      document.getElementById('update-banner').style.display = 'flex';
+    } else if (!silent) {
+      toast(res.ok ? `当前已是最新版本 (v${res.current_version})` : (res.error || '检查更新失败'));
+    }
+  } catch (e) {
+    if (!silent) toast('检查更新失败：' + e.message);
+  }
+}
+
+async function applyUpdate() {
+  if (!latestUpdateInfo || !latestUpdateInfo.download_url) return;
+  const btn = document.getElementById('update-btn');
+  btn.disabled = true;
+  btn.textContent = '正在下载...';
+  try {
+    const res = await api('/api/download-update', 'POST', {
+      download_url: latestUpdateInfo.download_url,
+      latest_version: latestUpdateInfo.latest_version,
+    });
+    toast(res.message || res.error || '完成');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '一键下载更新';
+  }
 }
 
 async function sendChat() {
@@ -658,7 +761,7 @@ async function addCustomAdapter() {
   scanClis();
 }
 
-loadConfigIntoForms().then(refreshChatAndStatus);
+loadConfigIntoForms().then(() => { refreshChatAndStatus(); checkUpdate(true); });
 setInterval(() => {
   if (document.getElementById('view-chat').classList.contains('active')) refreshChatAndStatus();
 }, 4000);
@@ -742,6 +845,33 @@ class WebPanelServer:
                     )
                     return
 
+                if path == "/api/check-update":
+                    cfg = panel.config_manager.get()
+                    p2p = cfg.get("p2p", {})
+                    self._send_json(
+                        check_for_update(
+                            str(p2p.get("signaling_url", "")),
+                            str(p2p.get("update_manifest_url", "")),
+                        )
+                    )
+                    return
+
+                if path.startswith("/api/attachments/"):
+                    fname = Path(urllib.parse.unquote(path[len("/api/attachments/") :])).name
+                    target = (panel.storage.attachments_dir / fname).resolve()
+                    base_dir = panel.storage.attachments_dir.resolve()
+                    if not str(target).startswith(str(base_dir)) or not target.is_file():
+                        self._send_json({"error": "Attachment not found"}, status=404)
+                        return
+                    mime, _ = mimetypes.guess_type(str(target))
+                    raw = target.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+
                 if path == "/api/scan":
                     cfg = panel.config_manager.get()
                     self._send_json({"items": scan_local_clis(cfg)})
@@ -798,7 +928,14 @@ class WebPanelServer:
                     return
 
                 if path == "/api/config":
-                    old_p2p = panel.config_manager.get().get("p2p", {})
+                    old_cfg = panel.config_manager.get()
+                    old_p2p = old_cfg.get("p2p", {})
+                    # Ensure unique #user_code suffix on peer_id
+                    if isinstance(body.get("p2p"), dict):
+                        code = str(body["p2p"].get("user_code") or old_p2p.get("user_code") or generate_user_code()).strip().lower()
+                        raw_pid = str(body["p2p"].get("peer_id") or old_p2p.get("peer_id") or "").strip()
+                        body["p2p"]["user_code"] = code
+                        body["p2p"]["peer_id"] = format_unique_peer_id(raw_pid, code)
                     saved = panel.config_manager.save(body)
                     if panel.agent and saved.get("p2p") != old_p2p:
                         panel.agent.reload_p2p_config()
@@ -811,6 +948,35 @@ class WebPanelServer:
                         return
                     res = panel.agent.send_user_message(str(body.get("peer_id", "")), str(body.get("text", "")))
                     self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/send-file":
+                    if not panel.agent:
+                        self._send_json({"ok": False, "error": "P2P 引擎未启动"}, status=400)
+                        return
+                    try:
+                        raw_bytes = base64.b64decode(str(body.get("data_b64", "")))
+                    except Exception:
+                        self._send_json({"ok": False, "error": "文件编码无效"}, status=400)
+                        return
+                    res = panel.agent.send_user_attachment(
+                        str(body.get("peer_id", "")),
+                        str(body.get("filename", "file.bin")),
+                        str(body.get("mime", "application/octet-stream")),
+                        raw_bytes,
+                        caption=str(body.get("caption", "")),
+                    )
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/download-update":
+                    res = download_and_launch_update(
+                        str(body.get("download_url", "")),
+                        str(body.get("latest_version", "")),
+                    )
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    if res.get("should_exit"):
+                        threading.Timer(0.8, lambda: os._exit(0)).start()
                     return
 
                 if path == "/api/test-cli":

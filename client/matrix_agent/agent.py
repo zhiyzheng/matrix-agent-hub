@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import collections
 import threading
 import time
@@ -33,6 +34,7 @@ class P2PAgent:
 
         self.transport = P2PTransport(
             on_message=self._on_incoming_p2p_message,
+            on_attachment=self._on_incoming_p2p_attachment,
             on_log=lambda lvl, msg: self.log(lvl, msg),
         )
 
@@ -69,6 +71,7 @@ class P2PAgent:
             "running": self._running,
             "connected": self.transport.connected,
             "peer_id": p2p.get("peer_id", ""),
+            "user_code": p2p.get("user_code", ""),
             "display_name": p2p.get("display_name", ""),
             "signaling_url": p2p.get("signaling_url", ""),
             "direct_url": self.transport.direct_url,
@@ -122,7 +125,71 @@ class P2PAgent:
             self.log("WARN", f"发送给 {target} 失败 ({res.get('code')}): {res.get('error')}", peer_id=target)
         return res
 
-    # ---- Incoming P2P Message Handling ----
+    def send_user_attachment(
+        self,
+        target_peer_id: str,
+        filename: str,
+        mime: str,
+        raw_bytes: bytes,
+        caption: str = "",
+    ) -> dict[str, Any]:
+        target = target_peer_id.strip()
+        if not target or not filename or not raw_bytes:
+            return {"ok": False, "code": "INVALID", "error": "缺少目标节点或文件内容"}
+
+        self._cancel_debounce_for_human_takeover(target)
+        res = self.transport.send_attachment(target, filename, mime, raw_bytes, caption=caption)
+        if res.get("ok"):
+            msg_id = str(res.get("msg_id") or uuid.uuid4().hex[:10])
+            stored = self.storage.save_attachment(msg_id, filename, raw_bytes)
+            label = f"[图片: {filename}]" if mime.startswith("image/") else f"[文件: {filename}]"
+            body = f"{label} {caption}".strip()
+            me = self.transport.peer_id or "me"
+            self.storage.record_message(
+                target,
+                msg_id,
+                me,
+                body,
+                is_self=True,
+                attachment_name=filename,
+                attachment_mime=mime,
+                attachment_size=len(raw_bytes),
+                attachment_file=stored,
+            )
+            self.log("INFO", f"已发送附件给 {target} (via {res.get('via')}): {filename} ({len(raw_bytes)}B)", peer_id=target)
+        else:
+            self.log("WARN", f"发送附件给 {target} 失败：{res.get('error')}", peer_id=target)
+        return res
+
+    # ---- Incoming P2P Message & Attachment Handling ----
+    def _on_incoming_p2p_attachment(self, sender_peer_id: str, plain: dict[str, Any], msg_id: str, via: str) -> None:
+        cfg = self.config_manager.get()
+        filename = str(plain.get("filename") or "file.bin")
+        mime = str(plain.get("mime") or "application/octet-stream")
+        caption = str(plain.get("text") or "").strip()
+        data_b64 = str(plain.get("data_b64") or "")
+        try:
+            raw_bytes = base64.b64decode(data_b64)
+        except Exception as exc:
+            self.log("ERROR", f"来自 {sender_peer_id} 的附件解码失败：{exc}", peer_id=sender_peer_id)
+            return
+
+        stored = self.storage.save_attachment(msg_id, filename, raw_bytes)
+        label = f"[图片: {filename}]" if mime.startswith("image/") else f"[文件: {filename}]"
+        body = f"{label} {caption}".strip()
+        self.storage.record_message(
+            sender_peer_id,
+            msg_id,
+            sender_peer_id,
+            body,
+            is_self=False,
+            attachment_name=filename,
+            attachment_mime=mime,
+            attachment_size=len(raw_bytes),
+            attachment_file=stored,
+        )
+        self.log("INFO", f"收到来自 {sender_peer_id} 的加密附件 (via {via}): {filename} ({len(raw_bytes)}B)", peer_id=sender_peer_id)
+        self._enqueue_incoming(sender_peer_id, body, cfg)
     def _on_incoming_p2p_message(self, sender_peer_id: str, text: str, msg_id: str, via: str) -> None:
         cfg = self.config_manager.get()
         self.storage.record_message(sender_peer_id, msg_id, sender_peer_id, text, is_self=False)

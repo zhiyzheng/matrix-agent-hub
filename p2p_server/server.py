@@ -196,7 +196,7 @@ async def ws_send_json(writer: asyncio.StreamWriter, obj: dict[str, Any]) -> Non
     await ws_send_frame(writer, raw, opcode=0x1)
 
 
-async def ws_read_frame(reader: asyncio.StreamReader, max_size: int = 2 * 1024 * 1024) -> tuple[int, bytes] | None:
+async def ws_read_frame(reader: asyncio.StreamReader, max_size: int = 10 * 1024 * 1024) -> tuple[int, bytes] | None:
     try:
         hdr = await reader.readexactly(2)
     except (asyncio.IncompleteReadError, ConnectionResetError, OSError):
