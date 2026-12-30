@@ -129,6 +129,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
     .msg img { max-width: 240px; max-height: 220px; border-radius: 7px; display: block; margin-top: 6px; cursor: pointer; }
     .msg a.file-link { color: #93c5fd; text-decoration: underline; display: inline-block; margin-top: 4px; font-family: var(--mono); font-size: 12px; }
     .update-banner { display:none; background: rgba(59,130,246,0.14); border: 1px solid rgba(59,130,246,0.4); border-radius: 9px; padding: 10px 14px; margin-bottom: 14px; }
+    .modal-backdrop {
+      display: none; position: fixed; inset: 0; background: rgba(4, 7, 12, 0.78);
+      backdrop-filter: blur(4px); z-index: 1000; align-items: center; justify-content: center; padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 620px; background: #141923; border: 1px solid #2b3548;
+      border-radius: 14px; padding: 22px 24px; box-shadow: 0 20px 60px rgba(0,0,0,0.55);
+    }
+    .step-dots { display: flex; gap: 6px; margin-bottom: 14px; }
+    .step-dot { height: 4px; flex: 1; border-radius: 99px; background: #232a38; }
+    .step-dot.active { background: var(--accent); }
+    .step-dot.done { background: var(--green); }
+    .guide-list { margin: 10px 0; padding-left: 18px; color: #c9d1d9; font-size: 13px; line-height: 1.75; }
     .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .toast { position: fixed; right: 22px; bottom: 22px; background: #1e293b; border: 1px solid #334155; color: #f8fafc; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 999; }
     @media (max-width: 820px) {
@@ -148,8 +162,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <button class="nav-btn" onclick="switchView('clis', this)">CLI 扫描与接入</button>
     <button class="nav-btn" onclick="switchView('policy', this)">策略与多规则路由</button>
     <button class="nav-btn" onclick="switchView('p2p', this)">P2P 节点与信令设置</button>
-    <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border);">
-      <div id="ver-label" style="font-size:12px;color:var(--muted);font-family:var(--mono);margin-bottom:8px;">v0.4.0</div>
+    <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+      <div id="ver-label" style="font-size:12px;color:var(--muted);font-family:var(--mono);">v0.4.0</div>
+      <button class="btn sm" style="width:100%;" onclick="openOnboarding(0)">✨ 新手引导</button>
       <button class="btn sm" style="width:100%;" onclick="checkUpdate(false)">检查新版本</button>
     </div>
   </aside>
@@ -166,7 +181,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <h2>P2P 实时聊天与 L2 审批台</h2>
           <p class="subtitle">仅在线端到端加密收发，对方离线即不发送、云端 0 字节存储。</p>
         </div>
-        <button class="btn" onclick="refreshChatAndStatus()">刷新状态</button>
+        <div class="row">
+          <button class="btn" onclick="openOnboarding(0)">✨ 新手引导</button>
+          <button class="btn" onclick="refreshChatAndStatus()">刷新状态</button>
+        </div>
       </div>
       <div class="grid" id="status-cards"></div>
 
@@ -281,8 +299,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="card">
         <div class="between" style="margin-bottom:10px;">
-          <strong>精细化路由规则（按对方 Peer ID / 正则分配等级与 CLI）</strong>
-          <button class="btn sm" onclick="addRuleRow()">+ 新增规则</button>
+          <strong>精细化路由规则（按对方 Peer ID / 正则分配等级与任意 Agentic CLI）</strong>
+          <div class="row">
+            <button class="btn sm" onclick="addPresetRule('vip')">+ 老板/家人 L1</button>
+            <button class="btn sm" onclick="addPresetRule('code')">+ 代码问题路由 Agent</button>
+            <button class="btn sm" onclick="addPresetRule('auto')">+ 低风险自动回复 L3</button>
+            <button class="btn sm primary" onclick="addRuleRow()">+ 新增空白规则</button>
+          </div>
         </div>
         <div id="rules-container"></div>
       </div>
@@ -337,6 +360,25 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </main>
 
   <div class="toast" id="toast"></div>
+
+  <!-- Interactive Onboarding Wizard Modal -->
+  <div class="modal-backdrop" id="onboarding-modal">
+    <div class="modal-box">
+      <div class="between" style="margin-bottom:10px;">
+        <strong id="ob-title" style="font-size:17px;">欢迎使用 AgentLink P2P Hub</strong>
+        <button class="btn sm" onclick="closeOnboarding(false)">关闭</button>
+      </div>
+      <div class="step-dots" id="ob-dots"></div>
+      <div id="ob-body" style="min-height:175px;"></div>
+      <div class="between" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border);">
+        <button class="btn sm" id="ob-prev" onclick="stepOnboarding(-1)">上一步</button>
+        <div class="row">
+          <button class="btn sm" id="ob-jump" onclick="jumpFromOnboarding()">前往该页面配置</button>
+          <button class="btn sm primary" id="ob-next" onclick="stepOnboarding(1)">下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
 <script>
 let currentConfig = null;
@@ -656,6 +698,18 @@ function collectRulesFromDOM() {
   }));
 }
 function addRuleRow() { const r = collectRulesFromDOM(); r.push({ name:'新规则', level:'L2' }); renderRules(r); }
+function addPresetRule(kind) {
+  const r = collectRulesFromDOM();
+  if (kind === 'vip') {
+    r.unshift({ name: '重要联系人强制人工 (L1)', match_sender: 'boss#000000', match_regex: '', level: 'L1', adapter: '', system_prompt: '' });
+  } else if (kind === 'code') {
+    r.push({ name: '技术/代码问题路由给 Coding Agent', match_sender: '', match_regex: '代码|报错|bug|接口|部署|SQL', level: 'L2', adapter: 'claude', system_prompt: '你是资深架构师，请用简洁专业的技术要点拟定回复。' });
+  } else if (kind === 'auto') {
+    r.push({ name: '测试/熟人低风险自动回复 (L3)', match_sender: 'friend#000000', match_regex: '', level: 'L3', adapter: '', system_prompt: '用轻松自然的简短中文回复。' });
+  }
+  renderRules(r);
+  toast('已添加预设模板，请按需修改 Peer ID 后点击右上角「保存策略配置」');
+}
 function deleteRule(i) { const r = collectRulesFromDOM(); r.splice(i, 1); renderRules(r); }
 async function savePolicyConfig() {
   if (!currentConfig) await loadConfigIntoForms();
@@ -761,7 +815,114 @@ async function addCustomAdapter() {
   scanClis();
 }
 
-loadConfigIntoForms().then(() => { refreshChatAndStatus(); checkUpdate(true); });
+const OB_STEPS = [
+  {
+    title: '第 1 步 / 4：认识你的 P2P 零存储私人通信站',
+    jumpView: 'p2p',
+    jumpLabel: '查看我的唯一 ID',
+    render: () => `
+      <p class="subtitle" style="margin-bottom:8px;">你的聊天记录、密钥与 AI 推理 100% 留在自己电脑本机，云端 0 字节存储、离线不收发。</p>
+      <ul class="guide-list">
+        <li>你的本机唯一 ID：<code>${esc(currentConfig?.p2p?.peer_id || '加载中...')}</code>（自动带 6 位编号防重名）</li>
+        <li>同局域网自动<strong>点对点直连</strong>，跨公网 NAT 自动走<strong>端到端加密内存透传</strong></li>
+        <li>发送文本或图片/文件（≤5MB）均需对方设备解密后返回 <code>peer_ack</code>，杜绝静默丢消息</li>
+      </ul>
+    `,
+  },
+  {
+    title: '第 2 步 / 4：连接信令与设置好友白名单',
+    jumpView: 'p2p',
+    jumpLabel: '前往 P2P 节点设置',
+    render: () => `
+      <p class="subtitle" style="margin-bottom:8px;">只需填好 4 个字段，30 秒即可与好友安全互连：</p>
+      <ul class="guide-list">
+        <li><strong>信令地址</strong>：默认已预填（如 <code>wss://ai-biao.com/p2p/ws</code>）</li>
+        <li><strong>圈子准入口令</strong>：填入管理员提供的准入口令</li>
+        <li><strong>端到端加密口令 (E2EE)</strong>：与好友私下约定的共同暗号（服务器完全不知道）</li>
+        <li><strong>好友白名单</strong>：填入好友的唯一 ID（如 <code>bob#91e4a0</code>），陌生人彻底不可见</li>
+      </ul>
+    `,
+  },
+  {
+    title: '第 3 步 / 4：一键扫描并接入本机智能体 CLI',
+    jumpView: 'clis',
+    jumpLabel: '前往 CLI 扫描页',
+    render: () => `
+      <p class="subtitle" style="margin-bottom:8px;">支持像 Orca 一样自动发现本机已安装的智能体与本地模型：</p>
+      <ul class="guide-list">
+        <li>自动扫描 <code>claude</code>、<code>doubao</code>、<code>gemini</code>、<code>codex</code>、<code>ollama</code>、<code>LM Studio</code></li>
+        <li>点击<strong>「测试调用」</strong>在隔离沙箱中验证输出与耗时（已禁危险工具防注入）</li>
+        <li>点<strong>「加入并设为默认」</strong>即刻热生效，也可手动添加自定义 CLI / OpenAI 兼容接口</li>
+      </ul>
+    `,
+  },
+  {
+    title: '第 4 步 / 4：配置四级自主权与 Agentic 多规则路由',
+    jumpView: 'policy',
+    jumpLabel: '前往策略与路由页',
+    render: () => `
+      <p class="subtitle" style="margin-bottom:8px;">按联系人与消息内容，将不同对话路由到最合适的等级与 AI Agent：</p>
+      <ul class="guide-list">
+        <li><strong>L0 静默归档</strong> / <strong>L1 强制人工</strong>（命中转钱、验证码等敏感词必走 L1）</li>
+        <li><strong>L2 拟稿审批（推荐）</strong>：AI 拟好草稿等你一键批准；若防抖期内你亲自回复则 AI 自动退让</li>
+        <li><strong>L3 全自动闭环</strong>：冷却期内自动降级 L2 防刷屏</li>
+        <li>可在策略页用<strong>「在线路由试跑模拟器」</strong>随时测试规则是否命中</li>
+      </ul>
+    `,
+  },
+];
+let obIndex = 0;
+
+function openOnboarding(idx = 0) {
+  obIndex = Math.max(0, Math.min(idx, OB_STEPS.length - 1));
+  renderOnboarding();
+  document.getElementById('onboarding-modal').classList.add('open');
+}
+
+function closeOnboarding(markDone = true) {
+  document.getElementById('onboarding-modal').classList.remove('open');
+  if (markDone) localStorage.setItem('agentlink_onboarding_done', '1');
+}
+
+function renderOnboarding() {
+  const s = OB_STEPS[obIndex];
+  document.getElementById('ob-title').textContent = s.title;
+  document.getElementById('ob-body').innerHTML = s.render();
+  document.getElementById('ob-dots').innerHTML = OB_STEPS.map((_, i) =>
+    `<div class="step-dot ${i < obIndex ? 'done' : (i === obIndex ? 'active' : '')}"></div>`
+  ).join('');
+  document.getElementById('ob-prev').style.visibility = obIndex === 0 ? 'hidden' : 'visible';
+  document.getElementById('ob-jump').textContent = s.jumpLabel;
+  document.getElementById('ob-next').textContent = obIndex === OB_STEPS.length - 1 ? '完成并开始使用' : '下一步';
+}
+
+function stepOnboarding(delta) {
+  const next = obIndex + delta;
+  if (next >= OB_STEPS.length) {
+    closeOnboarding(true);
+    return;
+  }
+  if (next >= 0) {
+    obIndex = next;
+    renderOnboarding();
+  }
+}
+
+function jumpFromOnboarding() {
+  const targetView = OB_STEPS[obIndex].jumpView;
+  closeOnboarding(true);
+  const btnMap = { chat: 0, clis: 1, policy: 2, p2p: 3 };
+  const navBtns = document.querySelectorAll('aside .nav-btn');
+  switchView(targetView, navBtns[btnMap[targetView] ?? 0]);
+}
+
+loadConfigIntoForms().then(() => {
+  refreshChatAndStatus();
+  checkUpdate(true);
+  if (!localStorage.getItem('agentlink_onboarding_done')) {
+    openOnboarding(0);
+  }
+});
 setInterval(() => {
   if (document.getElementById('view-chat').classList.contains('active')) refreshChatAndStatus();
 }, 4000);

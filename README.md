@@ -1,48 +1,48 @@
 # AgentLink P2P Hub
 
-**中文** | [English](./README.en.md)
+**English** | [中文](./README.zh.md)
 
-> **纯端到端（P2P）· 云端 0 字节聊天存储 · 离线不收发 · 端侧 AI 四级自主权协同**
+> **Pure Peer-to-Peer (P2P) · Zero Cloud Chat Storage · Offline = No Delivery · Local AI 4-Level Autonomy**
 
-一套**完全自主可控、国内可直连、零封号风险、隐私 100% 留在端侧**的个人/小圈子加密即时通信与本地 AI Agent 协同系统。
+A **self-hosted, zero-ban-risk, privacy-first** personal & small-circle encrypted messenger with a local AI Agent runtime — keeping 100% of chat history, keys, and AI inference strictly on your own device.
 
 ---
 
-## 一、核心特性一览
+## 1. Key Features
 
-| 能力模块 | 说明 |
+| Module | Description |
 | :--- | :--- |
-| **云端 0 字节聊天存储** | 云端信令服务仅在内存中维护当前在线节点表（约 20 MB 内存、0.0% CPU），**不存任何聊天记录、不存离线队列、不存图片文件** |
-| **离线不收发 + 端到端送达回执** | 对方离线立刻返回 `PEER_OFFLINE`；在线发送需等待对方设备真正解密后发回 `peer_ack`，杜绝切网半开连接静默丢消息 |
-| **无公网 IP 双向互通** | 同局域网优先点对点直连（不经云端）；跨公网 NAT 自动走内存级端到端密文透传（非 VPN，不建虚拟网卡，不冲突 Clash/公司 VPN） |
-| **端到端认证加密（E2EE）** | PBKDF2 + 流加密 + HMAC-SHA256 认证加密，密钥仅通信双方持有，云端只见密文、无法解密 |
-| **唯一用户编号 + 好友白名单** | 自动生成 6 位唯一编号（如 `jim#6c622c`）防重名；开启好友白名单后，陌生人双向彻底隐身且消息硬拦截 |
-| **图片与文件加密传输** | 支持端到端加密发送图片（聊天内直接预览）与文件（≤ 5 MB），接收后仅保存在各自电脑本机 |
-| **端侧 AI 四级自主权（L0–L3）** | 支持防抖合并连发消息、人工亲自回复自动退让、高危敏感词强制 L1 硬拦截、多规则路由、L2 拟稿审批、L3 冷却限流自动回复 |
-| **Orca 风格一键扫描本机 CLI** | 自动发现本机 `claude` / `doubao` / `gemini` / `codex` / `ollama` / `LM Studio` 等，沙箱探针实测后一键接入 |
-| **macOS & Windows 安装包 + 自动更新** | 提供独立 `.dmg` 与免装 Python 的 `.exe`，支持启动自动检测新版本并一键无损更新 |
+| **Zero Cloud Chat Storage** | The cloud signaling server keeps ONLY an in-memory table of currently online peers (~20 MB RAM, 0.0% CPU). **0 bytes of chat messages, offline queues, or media** ever touch the server disk. |
+| **Offline = No Delivery + End-to-End `peer_ack`** | Messaging an offline peer immediately returns `PEER_OFFLINE`. Online delivery waits for a real `peer_ack` from the receiver's device after decryption — eliminating silent message loss during half-open TCP network switches. |
+| **No Public IP Required on Endpoints** | Direct LAN/TCP peer-to-peer first (zero cloud traffic); automatically falls back to ephemeral RAM-only E2EE relay behind NAT/firewalls (NOT a VPN — no virtual NIC, no conflict with Clash/Surge/corporate VPNs). |
+| **End-to-End Authenticated Encryption (E2EE)** | PBKDF2 + stream cipher + HMAC-SHA256 Encrypt-then-MAC. Keys stay exclusively on endpoints; the cloud sees only opaque ciphertext. |
+| **Unique User Code + Friends Whitelist** | Auto-generates a persistent 6-char hex user code (e.g. `jim#6c622c`) to prevent name collisions. With a friends whitelist enabled, strangers are mutually invisible and blocked at the signaling layer. |
+| **Encrypted Image & File Transfer** | Send E2EE images (inline preview in chat) and files (≤ 5 MB); received files are stored strictly on the local device (`chmod 600`). |
+| **Local AI 4-Level Autonomy (L0–L3)** | Message debounce aggregation, automatic human-takeover cancellation, hard L1 escalation on sensitive keywords, multi-rule routing, L2 draft approval, and L3 cooldown-guarded auto-reply. |
+| **Orca-Style Local CLI Auto-Discovery** | One-click scan for installed CLIs (`claude`, `doubao`, `gemini`, `codex`, `ollama`, `opencode`, `workbuddy`) plus local Ollama (`11434`) & LM Studio (`1234`) HTTP models, with sandboxed live probing. |
+| **macOS & Windows Installers + Auto-Update** | Standalone `.dmg` and zero-Python `.exe` builds with automatic version checks and one-click lossless upgrades. |
 
 ---
 
-## 二、技术架构与运行逻辑
+## 2. Architecture & How It Works
 
-### 2.1 全景技术架构图
+### 2.1 System Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Cloud["云端无状态信令节点 (仅 ~20MB 内存 · 0 字节聊天落盘)"]
-        Nginx["Nginx HTTPS (443)\nWSS 转发 /p2p/ws + 管理页 /p2p/ + 发布镜像 /p2p/releases/"]
-        Signal["无状态内存信令服务 (p2p_server/server.py)\n1. 仅存内存在线表: peer_id -> live_ws + friends白名单\n2. 转发 E2EE 密文包与 peer_ack (转完即丢)\n3. 离线即返回 PEER_OFFLINE"]
+    subgraph Cloud["Cloud Stateless Signaling Node (~20MB RAM · 0 Bytes Chat Storage)"]
+        Nginx["Nginx HTTPS (443)\nWSS Proxy /p2p/ws + Admin UI /p2p/ + Release Mirror /p2p/releases/"]
+        Signal["Stateless In-Memory Signaling (p2p_server/server.py)\n1. In-memory online table: peer_id -> live_ws + friends whitelist\n2. Ephemeral E2EE ciphertext & peer_ack forwarding (discarded immediately)\n3. Returns PEER_OFFLINE if target is offline"]
         Nginx <--> Signal
     end
 
-    subgraph PeerA["你的电脑 (家/公司 NAT 内网，无公网 IP)"]
-        UI_A["本地 Web 控制台 (127.0.0.1:8787)\n实时聊天 · 图片/文件 · L2 审批 · CLI 扫描 · 多规则策略"]
-        AgentA["P2P Agent 核心引擎\n防抖聚合 -> 人工退让 -> 敏感词硬拦截(L1) -> L0/L1/L2/L3"]
-        CryptoA["端到端认证加密层 (p2p_crypto)\n(密钥仅通信双方知道，云端无法解密)"]
-        DirectA["本机直连监听端口\nhttp://局域网IP:随机端口/p2p/direct"]
-        DBA[("本机存储 (chmod 600)\nconfig.json / SQLite / attachments/")]
-        CLIA["本机已安装智能体 CLI / 本地模型\nclaude / doubao / gemini / codex / ollama"]
+    subgraph PeerA["Your Computer (Behind Home/Office NAT, No Public IP)"]
+        UI_A["Local Web Console (127.0.0.1:8787)\nLive Chat · Files · L2 Approvals · CLI Scanner · Policy Rules"]
+        AgentA["P2P Agent Engine\nDebounce -> Human Takeover -> Urgent L1 Guard -> L0/L1/L2/L3"]
+        CryptoA["E2EE Authenticated Cipher (p2p_crypto)\n(Shared passphrase known only to peers)"]
+        DirectA["Local Direct P2P Listener\nhttp://LAN_IP:PORT/p2p/direct"]
+        DBA[("Local Storage (chmod 600)\nconfig.json / SQLite / attachments/")]
+        CLIA["Local Installed CLIs & Models\nclaude / doubao / gemini / codex / ollama"]
 
         UI_A <--> AgentA
         AgentA <--> DBA
@@ -51,188 +51,173 @@ flowchart TB
         CryptoA <--> DirectA
     end
 
-    subgraph PeerB["朋友的电脑 (另一处 NAT 内网，无公网 IP)"]
-        CryptoB["端到端认证加密层\n(同一套 E2EE 口令)"]
-        DirectB["朋友本机直连端口"]
-        AgentB["朋友的端侧节点 (可选独立 AI Agent)"]
-        DBB[("朋友本机存储\n完全独立隔离")]
+    subgraph PeerB["Friend's Computer (Behind Another NAT, No Public IP)"]
+        CryptoB["E2EE Authenticated Cipher\n(Same E2EE passphrase)"]
+        DirectB["Friend's Direct P2P Listener"]
+        AgentB["Friend's P2P Node (Optional Local AI Agent)"]
+        DBB[("Friend's Local Storage\nCompletely Isolated")]
 
         AgentB <--> DBB
         AgentB <--> CryptoB
         CryptoB <--> DirectB
     end
 
-    DirectA <==>|"路径 1 (优先): 同局域网点对点直连 (不经过云端)"| DirectB
-    CryptoA <-->|"路径 2 (出站 WSS): 主动连 443 端口"| Nginx
-    CryptoB <-->|"路径 2 (出站 WSS): 主动连 443 端口"| Nginx
+    DirectA <==>|"Path 1 (Preferred): Direct LAN P2P (Bypasses Cloud)"| DirectB
+    CryptoA <-->|"Path 2 (Outbound WSS): Connects to Port 443"| Nginx
+    CryptoB <-->|"Path 2 (Outbound WSS): Connects to Port 443"| Nginx
 ```
 
-### 2.2 为什么双方都没有公网 IP 也能互相连通？
+### 2.2 How Two Computers Connect Without Public IPs
 
-家庭宽带和公司路由器 NAT 的规则是：**允许内网主动出站，拒绝外部主动入站**。本系统采用类似 **Tailscale DERP / WebRTC 信令** 的双路径策略（且完全不是 VPN，无需虚拟网卡和管理员权限）：
+Home and corporate NAT routers allow **outbound connections** while blocking unsolicited **inbound connections**. AgentLink uses a dual-path mechanism similar to **Tailscale DERP / WebRTC signaling** (without creating any VPN interface):
 
 ```mermaid
 flowchart LR
-    subgraph NAT_A["你的内网 (无公网IP)"]
-        A["你的电脑 (10.x / 192.168.x)"]
+    subgraph NAT_A["Your LAN (No Public IP)"]
+        A["Your PC (10.x / 192.168.x)"]
     end
 
-    subgraph Public["公网固定坐标 (云服务器:443)"]
-        S["无状态内存交换机\n持有 A 的出站连接 + B 的出站连接"]
+    subgraph Public["Public Rendezvous (Cloud Server:443)"]
+        S["Stateless RAM Switch\nHolds Outbound WSS-A & WSS-B"]
     end
 
-    subgraph NAT_B["朋友的内网 (无公网IP)"]
-        B["朋友的电脑 (192.168.x)"]
+    subgraph NAT_B["Friend's LAN (No Public IP)"]
+        B["Friend's PC (192.168.x)"]
     end
 
-    A -->|"1. 主动出站连 443 (NAT 放行)\n建立全双工长连接 WSS-A (8s心跳保活)"| S
-    B -->|"2. 主动出站连 443 (NAT 放行)\n建立全双工长连接 WSS-B (8s心跳保活)"| S
-    A -.->|"3. 跨公网发密文:\nA -> WSS-A -> 云端内存瞬时转发 -> WSS-B -> B"| B
+    A -->|"1. Outbound TLS to 443 (Allowed by NAT)\nFull-duplex WSS-A (8s heartbeat)"| S
+    B -->|"2. Outbound TLS to 443 (Allowed by NAT)\nFull-duplex WSS-B (8s heartbeat)"| S
+    A -.->|"3. Cross-NAT Ciphertext:\nA -> WSS-A -> Ephemeral RAM Relay -> WSS-B -> B"| B
 ```
 
-1. **同局域网时**：双方先通过云端交换各自的局域网直连地址，发消息时直接点对点 HTTP POST（自动绕过本机代理），**完全不经过云服务器**。
-2. **跨公网 NAT 时**：直连超时后自动切换到各自已打通的 `WSS` 长连接，由云服务器在内存中将**已加密的密文**实时塞进对方已建立的出站连接里，转完即销毁，**0 磁盘落盘**。
-3. **切网自愈**：切换 Wi-Fi / 热点导致 IP 变化时，端侧在 1–8 秒内自动重连并重新上报新局域网 IP，无需重启软件。
+1. **Same LAN**: Peers exchange their local `direct_url` via signaling and send E2EE packets directly over LAN HTTP POST (bypassing local system proxies) — **zero cloud traffic**.
+2. **Across NATs**: When direct TCP times out, traffic seamlessly uses the already-open outbound `WSS` tunnels. The cloud server forwards the encrypted envelope in RAM and discards it immediately (**0 disk writes**).
+3. **Network Switching**: When switching Wi-Fi or hotspots, the client reconnects within 1–8 seconds and automatically refreshes its LAN `direct_url`.
 
-### 2.3 端到端完整消息与 AI 闭环时序
+### 2.3 End-to-End Message & Local AI Pipeline
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Bob as 朋友电脑 (Peer B)
-    participant Cloud as 云端无状态信令 (RAM Only)
-    participant AliceNet as 你的 P2P 传输层 (Peer A)
-    participant AliceAI as 你的策略与 AI 引擎
-    participant CLI as 你本机 CLI (claude/doubao)
-    participant You as 你的本地面板 (127.0.0.1:8787)
+    participant Bob as Friend (Peer B)
+    participant Cloud as Cloud Signaling (RAM Only)
+    participant AliceNet as Your P2P Transport (Peer A)
+    participant AliceAI as Your Policy & AI Engine
+    participant CLI as Local CLI (claude/doubao)
+    participant You as Local Web Panel (127.0.0.1:8787)
 
     Bob->>Cloud: register(peer_id="bob#91e4a0", token, friends=["jim#6c622c"])
     AliceNet->>Cloud: register(peer_id="jim#6c622c", token, friends=["bob#91e4a0"])
-    Cloud-->>Bob: presence(仅推送白名单内在线好友)
-    Cloud-->>AliceNet: presence(仅推送白名单内在线好友)
+    Cloud-->>Bob: presence(only whitelisted online friends)
+    Cloud-->>AliceNet: presence(only whitelisted online friends)
 
-    Bob->>Bob: E2EE 加密正文或图片/文件 -> {nonce, ciphertext, mac}
-    alt 同局域网可达
-        Bob->>AliceNet: Direct HTTP POST (不经过云端)
-        AliceNet->>AliceNet: 验签解密并保存到本机
-        AliceNet-->>Bob: HTTP 200 (端到端确认)
-    else 跨公网 NAT
-        Bob->>Cloud: relay_packet(to="jim#6c622c", 密文)
-        Cloud->>AliceNet: 内存转发 (0 字节落盘)
-        AliceNet->>AliceNet: 验签解密并保存到本机
+    Bob->>Bob: E2EE encrypt text or image/file -> {nonce, ciphertext, mac}
+    alt Direct LAN Reachable
+        Bob->>AliceNet: Direct HTTP POST (zero cloud traffic)
+        AliceNet->>AliceNet: Verify MAC & decrypt locally
+        AliceNet-->>Bob: HTTP 200 (end-to-end confirmed)
+    else Cross-NAT Ephemeral Relay
+        Bob->>Cloud: relay_packet(to="jim#6c622c", ciphertext)
+        Cloud->>AliceNet: Forward in RAM (0 bytes on disk)
+        AliceNet->>AliceNet: Verify MAC & decrypt locally
         AliceNet->>Cloud: peer_ack(msg_id)
-        Cloud->>Bob: 转发 peer_ack (确认对方设备已真正收到)
+        Cloud->>Bob: Forward peer_ack (receiver confirmed)
     end
 
-    AliceNet->>AliceAI: 写入本机 SQLite 上下文 -> 进入防抖窗口 (默认 6s)
-    opt 若你在防抖期内亲自回复了 Bob
-        You->>AliceAI: 手动发送消息 -> 触发「人工退让」，自动取消 AI 拟稿
+    AliceNet->>AliceAI: Save to local SQLite -> Debounce window (default 6s)
+    opt If you reply manually during the debounce window
+        You->>AliceAI: send_user_message -> Human Takeover cancels AI draft
     end
-    AliceAI->>AliceAI: 策略判定: 高危敏感词强制 L1 > 多规则路由 > 默认 L2 (L3 冷却降级 L2)
-    alt 命中 L2 拟稿审批
-        AliceAI->>CLI: 沙箱调用 (shell=False, 空临时目录, --tools "")
-        CLI-->>AliceAI: 返回拟定草稿
-        AliceAI->>You: 展示审批卡片 (支持批准发送 / 修改发送 / 忽略)
-        You->>AliceAI: 点击「批准并直发」
-        AliceAI->>Bob: E2EE 加密发给在线的 Bob (同样等待 peer_ack)
+    AliceAI->>AliceAI: Policy: Urgent Keywords (L1) > Rules > Default (L2)
+    alt L2 Draft & Approve
+        AliceAI->>CLI: Sandboxed invoke (shell=False, empty temp cwd, --tools "")
+        CLI-->>AliceAI: Draft reply
+        AliceAI->>You: Show approval card (Approve / Edit / Reject)
+        You->>AliceAI: Click Approve & Send
+        AliceAI->>Bob: Send E2EE reply (waits for peer_ack)
     end
 ```
 
 ---
 
-## 三、下载与安装（macOS & Windows）
+## 3. Download & Installation
 
-请从管理员提供的国内镜像或 GitHub Releases 下载对应安装包：
+Download the latest installer from your server's release mirror or GitHub Releases:
 
-### 1. macOS 安装（`AgentLink-P2P-macOS.dmg`）
-1. 双击打开 `.dmg` 文件，将 **`Matrix Agent Hub.app`** 拖入 **`Applications`（应用程序）** 文件夹。
-2. 首次打开时，若 macOS 提示“无法验证开发者”，请**右键点击应用 → 选择「打开」**即可放行。
-3. 启动后会自动在后台运行端侧节点，并在浏览器打开本地控制台：**`http://127.0.0.1:8787`**（再次点击应用图标不会重复启动进程，仅打开控制台页面）。
-4. *环境要求*：本机需有 Python 3.10+。
+### macOS (`AgentLink-P2P-macOS.dmg`)
+1. Open the `.dmg` and drag **`Matrix Agent Hub.app`** into **`Applications`**.
+2. On first launch, if macOS shows an unidentified developer prompt, **right-click the app → Open**.
+3. The app starts the background P2P node and opens **`http://127.0.0.1:8787`** in your browser (single-instance: clicking the icon again simply re-opens the browser).
+4. *Requirement*: Python 3.10+ installed on macOS.
 
-### 2. Windows 安装（`AgentLink-P2P-Windows.exe`）
-1. **免安装、免装 Python**：直接双击 `AgentLink-P2P-Windows.exe` 即可运行。
-2. 首次运行若 Windows SmartScreen 弹出“未知发布者”提示，点击 **「更多信息」→「仍要运行」**。
-3. 程序将在后台静默启动并自动打开浏览器访问 **`http://127.0.0.1:8787`**。
+### Windows (`AgentLink-P2P-Windows.exe`)
+1. **Zero dependencies (no Python required)**: simply double-click `AgentLink-P2P-Windows.exe`.
+2. On first launch, if Windows SmartScreen warns about an unknown publisher, click **More info → Run anyway**.
+3. Runs silently in the background and opens **`http://127.0.0.1:8787`** automatically.
 
-### 3. 用户数据存放位置与无损自动更新
-程序本体与个人数据严格分离，**升级覆盖新版安装包绝不会丢失任何配置、密钥或历史记录**：
-- **macOS 数据目录**：`~/Library/Application Support/MatrixAgentHub/`
-- **Windows 数据目录**：`%APPDATA%\AgentLinkP2P\`
-- **自动检测更新**：应用启动时会自动检测新版本（左侧栏底部也可点击 **「检查新版本」**）；发现新版本时顶部会弹出蓝色提示横幅，点击 **「一键下载更新」**：
-  - macOS 自动下载新版 `.dmg` 并打开，拖入应用程序覆盖即可；
-  - Windows 自动下载新版 `.exe` 并原地替换重启。
-
----
-
-## 四、下载后本地怎么使用（4 步上手）
-
-打开浏览器访问 **`http://127.0.0.1:8787`**（仅监听本机回环地址，外部无法访问）：
-
-### 第 1 步：配置 P2P 节点与好友白名单
-点击左侧 **「P2P 节点与信令设置」**：
-1. **信令服务器地址**：填入管理员提供的地址（例如 `wss://your-domain.com/p2p/ws`）。
-2. **圈子准入口令**：填入管理员提供的准入口令。
-3. **本机唯一 ID**：系统已自动为你分配 6 位防重名编号（例如 `jim#6c622c`），可点击 **「复制 ID」** 发给朋友。
-4. **端到端加密口令（E2EE Passphrase）**：与朋友私下约定一个共同暗号（**服务器完全不知道该口令**，双方填成一样的即可）。
-5. **好友白名单**：填入朋友发给你的唯一 ID（多个用逗号分隔，如 `bob#91e4a0, alice#3f21b8`）。填写后，同服务器上的陌生人对你彻底不可见，也无法给你发消息。
-6. 点击右上角 **「保存并重连信令」**，看到总览卡片变为 **🟢 在线就绪** 即连通成功。
-
-### 第 2 步：一键扫描并接入本机智能体 CLI
-点击左侧 **「CLI 扫描与接入」**：
-1. 点击 **「重新扫描本机 CLI」**，面板会自动扫描本机 `PATH` 中的 `claude`、`doubao`、`gemini`、`codex`、`ollama`、`opencode`、`workbuddy` 以及本地运行中的 Ollama（`11434`）/ LM Studio（`1234`）HTTP 模型服务。
-2. 对状态为 🟢/🟡 的 CLI 点击 **「测试调用」**，验证沙箱非交互输出与耗时。
-3. 测试通过后点击 **「加入并设为默认」**（无需重启服务，配置热生效）。
-4. 也支持在页面下方手动添加任意自定义 CLI 脚本或 OpenAI 兼容 HTTP 接口。
-
-### 第 3 步：配置四级自主权策略与多规则路由
-点击左侧 **「策略与多规则路由」**：
-- **L0（静默归档）**：仅记录在本机，不触发 AI。
-- **L1（强制人工）**：绝不调用 AI；命中高危敏感词（如 `转钱`、`借钱`、`验证码`、`密码`、`合同`）时**最高优先级强制降级为 L1**。
-- **L2（拟稿待审批，默认推荐）**：合并防抖窗口内的连发消息 → 调用本机 CLI 拟稿 → 在审批台等你确认后再发出。
-- **L3（全自动闭环）**：在冷却时间内自动调用本机 CLI 加密回复；冷却期内自动降级为 L2 防刷屏。
-- 可通过 **「精细化路由规则」** 为不同好友/正则关键词分配不同等级、不同 CLI 与专属提示词，并用底部的 **「在线路由试跑模拟器」** 即时验证命中效果。
-
-### 第 4 步：开始实时 P2P 加密聊天与审批
-切回左侧 **「P2P 聊天与审批台」**：
-- 左侧列出当前在线的白名单好友，点击即可开始实时加密对话。
-- 点击输入框左侧 **`📎 图片/文件`** 可端到端加密发送图片（支持气泡内预览）或文件（≤ 5 MB）。
-- 收到好友消息并命中 L2 时，下方 **「待审批 AI 草稿」** 会弹出拟稿卡片，你可以直接点 **「批准并直发」**、在文本框修改后发送，或点 **「忽略」**。
-- 如果你在防抖等待期内已经亲自打字回复了对方，Agent 会自动检测到人工介入并取消本次 AI 拟稿。
+### User Data & Lossless Auto-Updates
+User data is stored outside the application binary, so upgrading **never** overwrites your config, keys, or chat history:
+- **macOS**: `~/Library/Application Support/MatrixAgentHub/`
+- **Windows**: `%APPDATA%\AgentLinkP2P\`
+- **Auto-Update**: The panel checks `latest.json` on startup (or click **Check for Updates** in the sidebar). When a newer version is available, click the one-click update banner:
+  - macOS downloads and opens the new `.dmg` for drag-and-drop replacement.
+  - Windows downloads the new `.exe`, replaces itself cleanly, and restarts automatically.
 
 ---
 
-## 五、服务端自托管部署（给建服管理员）
+## 4. Local Quickstart (4 Steps)
 
-服务端 [p2p_server/server.py](p2p_server/server.py) 为纯 Python 3.10+ 标准库实现（零外部依赖，常驻仅约 20 MB 内存）：
+Open **`http://127.0.0.1:8787`** (bound strictly to loopback `127.0.0.1`):
+
+1. **Configure P2P Node & Friends Whitelist** (*P2P Node Settings* tab):
+   - Enter the signaling URL (e.g., `wss://your-domain.com/p2p/ws`) and circle access token.
+   - Copy your unique ID (e.g., `jim#6c622c`) and share it with your friend.
+   - Set a shared **E2EE Passphrase** with your friend (never known to the server).
+   - Add your friend's unique ID to the **Friends Whitelist** (comma-separated) so strangers remain completely invisible.
+   - Click **Save & Reconnect**.
+2. **Scan & Connect Local CLIs** (*CLI Scanner* tab):
+   - Click **Rescan Local CLIs** to detect `claude`, `doubao`, `gemini`, `codex`, `ollama`, `LM Studio`, etc.
+   - Click **Test** to run a sandboxed live probe, then **Add & Set Default**.
+3. **Configure Autonomy Policy** (*Policy & Rules* tab):
+   - Set default level (`L2` recommended), debounce seconds, L3 cooldown, and urgent L1 keywords.
+   - Add per-peer or regex routing rules and verify them with the built-in **Route Simulator**.
+4. **Chat, Send Files & Approve Drafts** (*P2P Chat & Approvals* tab):
+   - Click any online whitelisted friend to chat in real time or click **`📎`** to send E2EE images/files (≤ 5 MB).
+   - Review, edit, approve, or reject L2 AI drafts directly below the chat window.
+
+---
+
+## 5. Self-Hosting the Signaling Server
+
+The signaling server ([p2p_server/server.py](./p2p_server/server.py)) uses only the Python 3.10+ standard library (~20 MB RAM, 0 disk storage):
 
 ```bash
-# 1. 上传 p2p_server/server.py 与 p2p-signaling.service 到服务器 /opt/p2p-agent-hub/
-# 2. 创建 /opt/p2p-agent-hub/.env (chmod 600)：
-P2P_NETWORK_TOKEN=<随机圈子准入口令>
-P2P_ADMIN_PASSWORD=<随机管理员密码>
+# 1. Copy p2p_server/server.py and p2p_server/p2p-signaling.service to /opt/p2p-agent-hub/
+# 2. Create /opt/p2p-agent-hub/.env (chmod 600):
+P2P_NETWORK_TOKEN=<strong-random-circle-token>
+P2P_ADMIN_PASSWORD=<strong-random-admin-password>
 
-# 3. 启动 systemd 服务（内置 MemoryMax=128M / CPUQuota=20% 保护）
+# 3. Enable & start systemd service (enforces MemoryMax=128M, CPUQuota=20%)
 systemctl daemon-reload
 systemctl enable --now p2p-signaling.service
 ```
 
-在现有 Nginx HTTPS 站点中挂载 `/p2p/ws`（WebSocket 升级）、`/p2p/`（带管理员密码的状态监控与踢人/一键换口令管理台）以及 `/p2p/releases/`（静态更新镜像目录）即可。
+Proxy `/p2p/ws` (WebSocket upgrade), `/p2p/` (password-protected status & kick/rotate-token admin UI), and `/p2p/releases/` (static update mirror) through your existing HTTPS Nginx server.
 
 ---
 
-## 六、开发与自动化测试
+## 6. Development & Testing
 
 ```bash
-# 命令行快速扫描本机 CLI
+# Scan installed local CLIs from terminal
 python3 client/run.py --scan
 
-# 源码直接启动端侧（macOS / Windows / Linux 通用）
+# Run P2P Agent + Local Web Panel from source (macOS / Windows / Linux)
 python3 client/run.py
 
-# 生成当前系统开机自启配置（launchd / systemd / Windows bat）
+# Generate OS autostart service (launchd / systemd / Windows .bat)
 python3 client/run.py --install-autostart
 
-# 运行全部 15 项单元测试、安全注入测试与双节点 P2P 端到端集成测试
+# Run all 15 unit, security, and dual-peer P2P end-to-end tests
 python3 -m unittest discover -s tests -v
 ```
