@@ -160,7 +160,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     </div>
     <button class="nav-btn active" onclick="switchView('chat', this)">P2P 聊天与审批台</button>
     <button class="nav-btn" onclick="switchView('clis', this)">CLI 扫描与接入</button>
-    <button class="nav-btn" onclick="switchView('policy', this)">策略与多规则路由</button>
+    <button class="nav-btn" onclick="switchView('policy', this)">智能回复与安全规则</button>
     <button class="nav-btn" onclick="switchView('p2p', this)">P2P 节点与信令设置</button>
     <div style="margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
       <div id="ver-label" style="font-size:12px;color:var(--muted);font-family:var(--mono);">v0.4.0</div>
@@ -269,41 +269,67 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <section id="view-policy" class="view">
       <div class="between">
         <div>
-          <h2>四级自主权策略与多规则路由</h2>
-          <p class="subtitle">高危敏感词(强制 L1) &gt; 有序规则列表 &gt; 默认策略(L2)。L3 冷却期内自动降级 L2。</p>
+          <h2>智能回复规则与防误发保护</h2>
+          <p class="subtitle">决定谁的消息必须由你亲自回、谁的让 AI 先写好草稿等你点头、以及不同话题交给哪个 AI 助手来起草。</p>
         </div>
-        <button class="btn primary" onclick="savePolicyConfig()">保存策略配置</button>
+        <button class="btn primary" onclick="savePolicyConfig()">保存设置</button>
       </div>
+
+      <div class="card" style="border-color:rgba(59,130,246,0.35);background:#121824;">
+        <strong style="font-size:14px;">🧭 收到好友消息后，系统是如何一层层做判断的？（严格按从上到下顺序执行）</strong>
+        <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.65;color:#c9d1d9;">
+          <div style="padding:8px 10px;border-radius:7px;background:#0d1118;border-left:3px solid #60a5fa;">
+            <strong>预处理 · 合并连发 &amp; 人工优先退让：</strong>好友连续发多句话时，先等待几秒合并成完整语义；如果等待期间<strong>你已经亲自回复了对方</strong>，AI 会立即自动取消，绝不抢话。
+          </div>
+          <div style="padding:8px 10px;border-radius:7px;background:#0d1118;border-left:3px solid #ef4444;">
+            <strong>第 1 层（最高优先级）· 敏感词硬拦截：</strong>先检查消息是否包含下方设置的敏感词（如转钱、验证码、合同等）。<strong>只要命中，立刻强制交给你亲自回复，绝不调用任何 AI，也不会走后面的提示词逻辑。</strong>
+          </div>
+          <div style="padding:8px 10px;border-radius:7px;background:#0d1118;border-left:3px solid #eab308;">
+            <strong>第 2 层 · 专属规则逐条匹配：</strong>未触发敏感词时，从上到下依次检查你设定的「专属处理规则」（按指定好友或话题关键词）。<strong>命中第一条符合条件的规则即停止往下找</strong>，并按该规则指定的“处理方式 + AI 助手 + 说话风格”执行。
+          </div>
+          <div style="padding:8px 10px;border-radius:7px;background:#0d1118;border-left:3px solid #22c55e;">
+            <strong>第 3 层 · 兜底默认规则：</strong>如果所有专属规则都没命中，则统一使用下方的「默认处理方式」（推荐：AI 拟稿等你确认）和「默认 AI 助手」。
+          </div>
+          <div style="padding:8px 10px;border-radius:7px;background:#0d1118;border-left:3px solid #a855f7;">
+            <strong>第 4 层 · 防刷屏冷静期保护：</strong>即使某条规则允许「AI 直接自动回复」，若同一好友在冷静期内连续发消息，也会<strong>自动降级为“先写草稿等你确认”</strong>，防止误刷屏。
+          </div>
+        </div>
+      </div>
+
       <div class="card">
+        <strong style="display:block;margin-bottom:6px;">基础安全与默认处理方式</strong>
         <div class="two-col">
           <div>
-            <label>默认自主权等级</label>
+            <label>未命中专属规则时的默认处理方式</label>
             <select id="pol-default">
-              <option value="L0">L0 — 仅静默归档</option>
-              <option value="L1">L1 — 强制人工接管</option>
-              <option value="L2">L2 — 拟稿待审批（推荐）</option>
-              <option value="L3">L3 — 全自动闭环回复</option>
+              <option value="L0">静默记录（不回复、不打扰）</option>
+              <option value="L1">始终由我亲自回复（绝不调用 AI）</option>
+              <option value="L2">AI 写好草稿，等我确认后再发（推荐）</option>
+              <option value="L3">AI 直接自动回复（冷静期内自动转为待确认）</option>
             </select>
           </div>
-          <div><label>默认激活 CLI</label><select id="pol-adapter"></select></div>
-          <div><label>防抖合并窗口（秒）</label><input id="pol-debounce" type="number" min="0" max="60" /></div>
-          <div><label>L3 自动回复冷却（秒）</label><input id="pol-cooldown" type="number" min="0" max="3600" /></div>
-          <div><label>本机上下文记忆条数</label><input id="pol-context" type="number" min="0" max="50" /></div>
-          <div><label>代发回复前缀（可选）</label><input id="pol-prefix" placeholder="留空表示无前缀" /></div>
+          <div><label>默认使用的 AI 助手</label><select id="pol-adapter"></select></div>
+          <div><label>合并好友连发消息的等待时间（秒，0 表示不等待）</label><input id="pol-debounce" type="number" min="0" max="60" /></div>
+          <div><label>自动回复冷静期（秒，防止同一人连续触发刷屏）</label><input id="pol-cooldown" type="number" min="0" max="3600" /></div>
+          <div><label>参考近期聊天记录条数（仅限当前好友，彼此隔离）</label><input id="pol-context" type="number" min="0" max="50" /></div>
+          <div><label>AI 代发消息前缀（可选，如 [AI助手] ）</label><input id="pol-prefix" placeholder="留空表示像本人一样直接发出" /></div>
         </div>
-        <label>高危敏感词（逗号分隔，命中即强制 L1 绝不调 AI）</label>
+        <label>🛡️ 敏感词拦截名单（逗号分隔；消息里出现任意一个词，立刻强制人工回复，绝不发给 AI）</label>
         <input id="pol-keywords" />
-        <label>默认系统提示词</label>
+        <label>默认 AI 说话风格与注意事项</label>
         <textarea id="pol-sysprompt"></textarea>
       </div>
 
       <div class="card">
         <div class="between" style="margin-bottom:10px;">
-          <strong>精细化路由规则（按对方 Peer ID / 正则分配等级与任意 Agentic CLI）</strong>
+          <div>
+            <strong>专属处理规则（按从上到下顺序优先匹配）</strong>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">可为不同好友或不同话题，分别指定“谁来回、用哪个 AI、什么语气”。</div>
+          </div>
           <div class="row">
-            <button class="btn sm" onclick="addPresetRule('vip')">+ 老板/家人 L1</button>
-            <button class="btn sm" onclick="addPresetRule('code')">+ 代码问题路由 Agent</button>
-            <button class="btn sm" onclick="addPresetRule('auto')">+ 低风险自动回复 L3</button>
+            <button class="btn sm" onclick="addPresetRule('vip')">+ 老板/家人必亲自回</button>
+            <button class="btn sm" onclick="addPresetRule('code')">+ 技术问题交给专业 AI</button>
+            <button class="btn sm" onclick="addPresetRule('auto')">+ 熟人闲聊自动回</button>
             <button class="btn sm primary" onclick="addRuleRow()">+ 新增空白规则</button>
           </div>
         </div>
@@ -311,13 +337,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <strong>在线路由试跑模拟器</strong>
+        <strong>🧪 规则效果试跑（发之前先测一下会怎么处理，不会真发消息）</strong>
         <div class="two-col">
-          <div><label>模拟对方 Peer ID</label><input id="sim-sender" value="bob" /></div>
-          <div><label>模拟消息内容</label><input id="sim-text" value="明天下午三点一起喝咖啡吗？" /></div>
+          <div><label>模拟发消息的好友 ID</label><input id="sim-sender" value="bob" /></div>
+          <div><label>模拟对方发来的话</label><input id="sim-text" value="明天下午三点一起喝咖啡吗？" /></div>
         </div>
         <div style="margin-top:10px;" class="row">
-          <button class="btn primary" onclick="runRouteSim()">试跑路由判定</button>
+          <button class="btn primary" onclick="runRouteSim()">测试会走哪一层规则</button>
           <span id="sim-result" style="font-size:13px;font-family:var(--mono);"></span>
         </div>
       </div>
@@ -666,21 +692,26 @@ function renderRules(rules) {
         <button class="btn sm danger" onclick="deleteRule(${i})">删除</button>
       </div>
       <div class="two-col">
-        <div><label>匹配对方 Peer ID (可选)</label><input class="r-sender" value="${esc(r.match_sender || '')}" placeholder="boss" /></div>
-        <div><label>匹配消息正则 (可选)</label><input class="r-regex" value="${esc(r.match_regex || '')}" placeholder="开会|周报" /></div>
+        <div><label>指定哪位好友（留空表示所有人）</label><input class="r-sender" value="${esc(r.match_sender || '')}" placeholder="如 boss#12ab34" /></div>
+        <div><label>消息包含哪些话题词（用 | 分隔，留空表示不限话题）</label><input class="r-regex" value="${esc(r.match_regex || '')}" placeholder="如 开会|周报|日程" /></div>
         <div>
-          <label>执行等级</label>
-          <select class="r-level">${['L0','L1','L2','L3'].map(lv => `<option value="${lv}" ${r.level===lv?'selected':''}>${lv}</option>`).join('')}</select>
+          <label>命中后怎么处理</label>
+          <select class="r-level">
+            <option value="L0" ${r.level==='L0'?'selected':''}>静默记录（不回不打扰）</option>
+            <option value="L1" ${r.level==='L1'?'selected':''}>必须我亲自回复（不调 AI）</option>
+            <option value="L2" ${r.level==='L2'?'selected':''}>AI 写好草稿等我确认</option>
+            <option value="L3" ${r.level==='L3'?'selected':''}>AI 直接自动回复</option>
+          </select>
         </div>
         <div>
-          <label>指定 CLI</label>
+          <label>交给哪个 AI 助手处理</label>
           <select class="r-adapter">
-            <option value="">(沿用默认 CLI)</option>
+            <option value="">(沿用默认 AI 助手)</option>
             ${adapters.map(a => `<option value="${esc(a)}" ${r.adapter===a?'selected':''}>${esc(a)}</option>`).join('')}
           </select>
         </div>
       </div>
-      <label>专属提示词 (可选)</label><input class="r-prompt" value="${esc(r.system_prompt || '')}" />
+      <label>专属说话风格 / 额外叮嘱（留空则沿用默认风格）</label><input class="r-prompt" value="${esc(r.system_prompt || '')}" placeholder="如：用简短礼貌的工作语气回复" />
     </div>
   `).join('');
 }
