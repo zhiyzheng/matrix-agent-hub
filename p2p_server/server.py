@@ -521,6 +521,24 @@ class P2PSignalingServer:
                     await ws_send_json(writer, {"type": "pong", "ts": time.time()})
                     continue
 
+                if mtype == "peer_ack":
+                    # End-to-end delivery receipt from receiver device -> forward directly to original sender
+                    target_id = str(msg.get("to", "")).strip()
+                    target_peer = self.peers.get(target_id)
+                    if target_peer:
+                        try:
+                            forward = {
+                                "type": "peer_ack",
+                                "from": registered_peer_id,
+                                "msg_id": str(msg.get("msg_id", "")),
+                                "via": "ephemeral_relay",
+                            }
+                            await ws_send_json(target_peer.writer, forward)
+                        except Exception:
+                            self.peers.pop(target_id, None)
+                            await self._broadcast_presence()
+                    continue
+
                 if mtype in ("relay_packet", "webrtc_signal"):
                     target_id = str(msg.get("to", "")).strip()
                     msg_id = str(msg.get("msg_id", ""))
@@ -542,10 +560,8 @@ class P2PSignalingServer:
                         forward["from"] = registered_peer_id
                         await ws_send_json(target_peer.writer, forward)
                         self.relayed_packets += 1
-                        await ws_send_json(
-                            writer,
-                            {"type": "delivery_ack", "to": target_id, "msg_id": msg_id, "via": "ephemeral_relay"},
-                        )
+                        # NOTE: Do NOT fake delivery_ack from the server!
+                        # Sender waits for real end-to-end `peer_ack` from receiver's device after decryption.
                     except Exception:
                         self.peers.pop(target_id, None)
                         await self._broadcast_presence()

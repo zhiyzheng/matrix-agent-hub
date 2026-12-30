@@ -253,11 +253,12 @@ class TestP2PEndToEnd(unittest.TestCase):
         time.sleep(1.0)
         self.assertEqual(len(self.alice_db.list_drafts("pending")), 0)
 
-        # 7. Ephemeral RAM Relay fallback (disable direct_p2p on Bob)
+        # 7. Ephemeral RAM Relay fallback (disable direct_p2p on Bob) -> must get real peer_e2e ACK!
         self.bob.transport.prefer_direct = False
         r_relay = self.bob.send_user_message("alice", "测试内存密文透传")
         self.assertTrue(r_relay["ok"], r_relay)
         self.assertEqual(r_relay["via"], "ephemeral_relay")
+        self.assertEqual(r_relay.get("ack"), "peer_e2e")
         _, sig_st3 = http_json(f"http://127.0.0.1:{self.sig_port}/api/status")
         self.assertGreaterEqual(sig_st3["relayed_packets"], 1)
         self.assertEqual(sig_st3["disk_message_bytes"], 0)

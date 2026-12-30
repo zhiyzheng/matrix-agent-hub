@@ -330,7 +330,7 @@ class P2PTransport:
                 last_ping = time.monotonic()
 
                 while not self._stop_event.is_set():
-                    if time.monotonic() - last_ping > 15.0:
+                    if time.monotonic() - last_ping > 8.0:
                         self._send_ws_json({"type": "ping"})
                         last_ping = time.monotonic()
                     try:
@@ -380,7 +380,7 @@ class P2PTransport:
         elif mtype == "error":
             self.last_error = str(msg.get("message", "信令错误"))
             self._on_log("ERROR", f"信令拒绝：{self.last_error}")
-        elif mtype in ("delivery_ack", "delivery_error"):
+        elif mtype in ("peer_ack", "delivery_ack", "delivery_error"):
             msg_id = str(msg.get("msg_id", ""))
             with self._ack_lock:
                 waiter = self._ack_waiters.get(msg_id)
@@ -396,6 +396,11 @@ class P2PTransport:
                 plain = decrypt_envelope(self.e2ee_passphrase, envelope)
                 text = str(plain.get("text", "")).strip()
                 if sender and text:
+                    # Send end-to-end peer_ack ONLY AFTER receiver actually decrypted the message!
+                    try:
+                        self._send_ws_json({"type": "peer_ack", "to": sender, "msg_id": msg_id})
+                    except Exception:
+                        pass
                     self._on_message(sender, text, msg_id, "ephemeral_relay")
             except Exception as exc:
                 self._on_log("ERROR", f"收到来自 {sender} 的密文但解密失败：{exc}")
@@ -440,12 +445,12 @@ class P2PTransport:
                 no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 with no_proxy_opener.open(req, timeout=1.2) as resp:
                     if resp.status == 200:
-                        return {"ok": True, "code": "OK", "via": "direct_p2p", "msg_id": msg_id}
+                        return {"ok": True, "code": "OK", "via": "direct_p2p", "ack": "peer_e2e", "msg_id": msg_id}
             except Exception:
                 # NAT/firewall blocked direct TCP -> fall back to ephemeral RAM relay
                 pass
 
-        # 2. Ephemeral RAM Relay fallback (still 100% E2EE, 0 bytes on disk)
+        # 2. Ephemeral RAM Relay fallback (still 100% E2EE, waits for real receiver peer_ack!)
         evt = threading.Event()
         holder: dict[str, Any] = {}
         with self._ack_lock:
@@ -459,10 +464,15 @@ class P2PTransport:
                     "envelope": envelope,
                 }
             )
-            if not evt.wait(timeout=4.0):
-                return {"ok": False, "code": "TIMEOUT", "via": "ephemeral_relay", "error": "发送超时"}
-            if holder.get("type") == "delivery_ack":
-                return {"ok": True, "code": "OK", "via": "ephemeral_relay", "msg_id": msg_id}
+            if not evt.wait(timeout=3.5):
+                return {
+                    "ok": False,
+                    "code": "DELIVERY_UNCONFIRMED",
+                    "via": "ephemeral_relay",
+                    "error": "3.5 秒内未收到对方设备确认回执（对方可能正在切网或已掉线），请稍后重发",
+                }
+            if holder.get("type") in ("peer_ack", "delivery_ack"):
+                return {"ok": True, "code": "OK", "via": "ephemeral_relay", "ack": "peer_e2e", "msg_id": msg_id}
             return {
                 "ok": False,
                 "code": str(holder.get("code", "PEER_OFFLINE")),
