@@ -171,6 +171,7 @@ class OnlinePeer:
     display_name: str
     direct_url: str
     writer: asyncio.StreamWriter
+    friends: set[str] = field(default_factory=set)
     connected_at: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
 
@@ -240,16 +241,25 @@ class P2PSignalingServer:
         self.peers: dict[str, OnlinePeer] = {}
         self._server: asyncio.AbstractServer | None = None
 
-    def _peer_list_payload(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "peer_id": p.peer_id,
-                "display_name": p.display_name,
-                "direct_url": p.direct_url,
-                "connected_at": p.connected_at,
-            }
-            for p in self.peers.values()
-        ]
+    def _peer_list_payload(self, for_peer: OnlinePeer | None = None) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for p in self.peers.values():
+            if for_peer is not None and p.peer_id != for_peer.peer_id:
+                # Strict friends whitelist: if viewer configured friends, only show listed friends
+                if for_peer.friends and p.peer_id not in for_peer.friends:
+                    continue
+                # If the other peer configured a whitelist and didn't include viewer, hide them too
+                if p.friends and for_peer.peer_id not in p.friends:
+                    continue
+            result.append(
+                {
+                    "peer_id": p.peer_id,
+                    "display_name": p.display_name,
+                    "direct_url": p.direct_url,
+                    "connected_at": p.connected_at,
+                }
+            )
+        return result
 
     def _persist_env_token(self, new_token: str) -> None:
         if not self.env_file:
@@ -295,10 +305,10 @@ class P2PSignalingServer:
         return True
 
     async def _broadcast_presence(self) -> None:
-        payload = {"type": "presence", "peers": self._peer_list_payload()}
         dead: list[str] = []
         for pid, peer in list(self.peers.items()):
             try:
+                payload = {"type": "presence", "peers": self._peer_list_payload(for_peer=peer)}
                 await ws_send_json(peer.writer, payload)
             except Exception:
                 dead.append(pid)
@@ -497,15 +507,19 @@ class P2PSignalingServer:
                         await ws_send_json(writer, {"type": "error", "code": "INVALID_PEER", "message": "缺少 peer_id"})
                         continue
                     registered_peer_id = peer_id
-                    self.peers[peer_id] = OnlinePeer(
+                    raw_friends = msg.get("friends", []) or []
+                    friends_set = {str(f).strip() for f in raw_friends if str(f).strip()}
+                    peer_obj = OnlinePeer(
                         peer_id=peer_id,
                         display_name=str(msg.get("display_name") or peer_id),
                         direct_url=str(msg.get("direct_url") or ""),
                         writer=writer,
+                        friends=friends_set,
                     )
+                    self.peers[peer_id] = peer_obj
                     await ws_send_json(
                         writer,
-                        {"type": "registered", "peer_id": peer_id, "peers": self._peer_list_payload()},
+                        {"type": "registered", "peer_id": peer_id, "peers": self._peer_list_payload(for_peer=peer_obj)},
                     )
                     await self._broadcast_presence()
                     continue
@@ -552,6 +566,18 @@ class P2PSignalingServer:
                                 "to": target_id,
                                 "msg_id": msg_id,
                                 "message": f"对方 ({target_id}) 当前离线，P2P 模式下不暂存离线消息",
+                            },
+                        )
+                        continue
+                    if target_peer.friends and registered_peer_id not in target_peer.friends:
+                        await ws_send_json(
+                            writer,
+                            {
+                                "type": "delivery_error",
+                                "code": "NOT_FRIENDS",
+                                "to": target_id,
+                                "msg_id": msg_id,
+                                "message": f"对方 ({target_id}) 未将你加入好友白名单，已拒收",
                             },
                         )
                         continue

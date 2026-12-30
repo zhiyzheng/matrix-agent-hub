@@ -306,6 +306,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
             </select>
           </div>
         </div>
+        <label>好友白名单（逗号分隔的 Peer ID，例如 bob, charlie；填写后仅可见并接收名单内好友，陌生人完全不可见）</label>
+        <input id="p2p-friends" placeholder="留空表示同圈子所有人可见；填 bob 则只看得到 bob" />
       </div>
     </section>
   </main>
@@ -358,6 +360,7 @@ async function loadConfigIntoForms() {
   document.getElementById('p2p-name').value = p2p.display_name || '';
   document.getElementById('p2p-key').value = p2p.e2ee_passphrase || '';
   document.getElementById('p2p-direct').value = String(p2p.prefer_direct !== false);
+  document.getElementById('p2p-friends').value = (p2p.friends || []).join(', ');
 
   document.getElementById('pol-default').value = p.default_level || 'L2';
   document.getElementById('pol-debounce').value = p.debounce_seconds ?? 6;
@@ -386,6 +389,7 @@ async function saveP2PConfig() {
   currentConfig.p2p.display_name = document.getElementById('p2p-name').value.trim() || currentConfig.p2p.peer_id;
   currentConfig.p2p.e2ee_passphrase = document.getElementById('p2p-key').value.trim();
   currentConfig.p2p.prefer_direct = document.getElementById('p2p-direct').value === 'true';
+  currentConfig.p2p.friends = document.getElementById('p2p-friends').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
   await api('/api/config', 'POST', currentConfig);
   toast('P2P 配置已保存，正在重连信令节点...');
   setTimeout(refreshChatAndStatus, 800);

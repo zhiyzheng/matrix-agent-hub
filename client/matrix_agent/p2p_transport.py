@@ -140,6 +140,7 @@ class P2PTransport:
         self.signaling_url = ""
         self.network_token = ""
         self.e2ee_passphrase = ""
+        self.friends: list[str] = []
         self.prefer_direct = True
 
     def configure(self, p2p_cfg: dict[str, Any]) -> None:
@@ -148,6 +149,8 @@ class P2PTransport:
         self.peer_id = str(p2p_cfg.get("peer_id", "")).strip()
         self.display_name = str(p2p_cfg.get("display_name") or self.peer_id).strip()
         self.e2ee_passphrase = str(p2p_cfg.get("e2ee_passphrase") or self.network_token or "default-p2p-key")
+        raw_friends = p2p_cfg.get("friends", []) or []
+        self.friends = [str(f).strip() for f in raw_friends if str(f).strip()]
         self.prefer_direct = bool(p2p_cfg.get("prefer_direct", True))
 
     def get_online_peers(self) -> list[dict[str, Any]]:
@@ -316,7 +319,7 @@ class P2PTransport:
                 if self.prefer_direct and self._direct_port:
                     self.direct_url = f"http://{_detect_lan_ip()}:{self._direct_port}/p2p/direct"
 
-                # Register online presence
+                # Register online presence (with friends whitelist)
                 self._send_ws_json(
                     {
                         "type": "register",
@@ -324,6 +327,7 @@ class P2PTransport:
                         "display_name": self.display_name,
                         "token": self.network_token,
                         "direct_url": self.direct_url if self.prefer_direct else "",
+                        "friends": self.friends,
                     }
                 )
                 backoff = 1.0

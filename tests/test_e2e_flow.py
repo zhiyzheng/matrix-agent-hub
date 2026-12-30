@@ -113,6 +113,7 @@ class TestP2PEndToEnd(unittest.TestCase):
                 "peer_id": "alice",
                 "display_name": "Alice",
                 "e2ee_passphrase": "shared-e2ee-key",
+                "friends": ["bob"],
                 "prefer_direct": True,
             }
         )
@@ -188,6 +189,36 @@ class TestP2PEndToEnd(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(sig_st["disk_message_bytes"], 0)
         self.assertEqual(sig_st["online_peers"], 2)
+
+        # 1b. Stranger 'eve' connects to same server -> Alice & Eve MUST NOT see each other!
+        eve_cfg_mgr = ConfigManager(Path(self.tmp.name) / "eve.json")
+        e_cfg = eve_cfg_mgr.get()
+        e_cfg["p2p"].update(
+            {
+                "signaling_url": self.ws_url,
+                "network_token": "circle-token-999",
+                "peer_id": "eve",
+                "display_name": "Stranger Eve",
+                "e2ee_passphrase": "shared-e2ee-key",
+                "prefer_direct": False,
+            }
+        )
+        eve_cfg_mgr.save(e_cfg)
+        eve_db = Storage(Path(self.tmp.name) / "eve.db")
+        eve = P2PAgent(eve_cfg_mgr, eve_db)
+        eve.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not eve.transport.connected:
+                time.sleep(0.05)
+            self.assertTrue(eve.transport.connected)
+            time.sleep(0.15)
+            # Alice has friends=["bob"], so Alice must NOT see eve, and eve must NOT see alice
+            self.assertFalse(self.alice.transport.is_peer_online("eve"))
+            self.assertFalse(eve.transport.is_peer_online("alice"))
+        finally:
+            eve.stop()
+            eve_db.close()
 
         # 2. Sending to an OFFLINE peer immediately returns PEER_OFFLINE (no queuing!)
         code, off_res = http_json(

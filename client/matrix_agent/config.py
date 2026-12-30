@@ -24,6 +24,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "peer_id": _default_peer_id(),
         "display_name": _default_peer_id(),
         "e2ee_passphrase": "",
+        "friends": [],
         "direct_port": 0,
         "prefer_direct": True,
     },
