@@ -23,6 +23,31 @@ from .p2p_crypto import decrypt_envelope, encrypt_envelope
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # 5 MB limit for E2EE image/file transfer
 
+SYSTEM_CA_CANDIDATES = (
+    "/etc/ssl/cert.pem",  # macOS system root CA bundle (fixes python.org installer SSL error)
+    "/opt/homebrew/etc/openssl@3/cert.pem",
+    "/usr/local/etc/openssl@3/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+)
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Create a verified TLS context that also loads macOS/Linux system CAs or certifi."""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi  # type: ignore[import-not-found]
+        ctx.load_verify_locations(cafile=certifi.where())
+    except Exception:
+        pass
+    for ca_path in SYSTEM_CA_CANDIDATES:
+        if os.path.isfile(ca_path):
+            try:
+                ctx.load_verify_locations(cafile=ca_path)
+            except Exception:
+                pass
+    return ctx
+
 
 def _is_usable_lan_ip(ip: str) -> bool:
     if not ip or ip.startswith("127.") or ip.startswith("169.254."):
@@ -264,7 +289,7 @@ class P2PTransport:
 
         raw_sock = socket.create_connection((host, port), timeout=10.0)
         if use_tls:
-            ctx = ssl.create_default_context()
+            ctx = build_ssl_context()
             sock: socket.socket = ctx.wrap_socket(raw_sock, server_hostname=host)
         else:
             sock = raw_sock

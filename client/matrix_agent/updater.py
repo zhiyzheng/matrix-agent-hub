@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .p2p_transport import build_ssl_context
 
 
 def parse_version(ver: str) -> tuple[int, ...]:
@@ -40,7 +41,7 @@ def check_for_update(signaling_url: str, manifest_url: str = "", timeout: float 
     url = derive_manifest_url(signaling_url, manifest_url)
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": f"AgentLinkP2P/{__version__}"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         latest = str(data.get("version", "")).strip()
         has_update = bool(latest) and parse_version(latest) > parse_version(__version__)
@@ -81,7 +82,7 @@ def download_and_launch_update(download_url: str, latest_version: str) -> dict[s
 
     try:
         req = urllib.request.Request(download_url, headers={"User-Agent": f"AgentLinkP2P/{__version__}"})
-        with urllib.request.urlopen(req, timeout=60.0) as resp, target_path.open("wb") as out:
+        with urllib.request.urlopen(req, timeout=60.0, context=build_ssl_context()) as resp, target_path.open("wb") as out:
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
