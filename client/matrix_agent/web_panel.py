@@ -134,6 +134,16 @@ HTML_PAGE = r"""<!DOCTYPE html>
       backdrop-filter: blur(4px); z-index: 1000; align-items: center; justify-content: center; padding: 20px;
     }
     .modal-backdrop.open { display: flex; }
+    .img-lightbox {
+      display: none; position: fixed; inset: 0; background: rgba(4, 7, 12, 0.88);
+      backdrop-filter: blur(4px); z-index: 1200; align-items: center; justify-content: center;
+      padding: 24px; cursor: zoom-out;
+    }
+    .img-lightbox.open { display: flex; }
+    .img-lightbox img {
+      max-width: 92vw; max-height: 90vh; border-radius: 10px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.7); object-fit: contain;
+    }
     .modal-box {
       width: 100%; max-width: 620px; background: #141923; border: 1px solid #2b3548;
       border-radius: 14px; padding: 22px 24px; box-shadow: 0 20px 60px rgba(0,0,0,0.55);
@@ -394,6 +404,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <div class="toast" id="toast"></div>
 
+  <!-- Image Lightbox Modal (click anywhere or press Esc to close) -->
+  <div class="img-lightbox" id="img-lightbox" onclick="closeImageModal()">
+    <img id="img-lightbox-src" src="" alt="预览图片" />
+  </div>
+
   <!-- Interactive Onboarding Wizard Modal -->
   <div class="modal-backdrop" id="onboarding-modal">
     <div class="modal-box">
@@ -559,7 +574,7 @@ async function loadChatMessages() {
       const url = '/api/attachments/' + encodeURIComponent(m.attachment_file);
       const sizeKb = Math.max(1, Math.round((m.attachment_size || 0) / 1024));
       if ((m.attachment_mime || '').startsWith('image/')) {
-        attHtml = `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(m.attachment_name)}" /></a>`;
+        attHtml = `<img src="${url}" alt="${esc(m.attachment_name)}" title="点击查看大图" onclick="openImageModal('${url}')" />`;
       } else {
         attHtml = `<a class="file-link" href="${url}" download="${esc(m.attachment_name)}">📎 ${esc(m.attachment_name)} (${sizeKb} KB)</a>`;
       }
@@ -619,6 +634,18 @@ function handleChatPaste(ev) {
     }
   }
 }
+
+function openImageModal(url) {
+  document.getElementById('img-lightbox-src').src = url;
+  document.getElementById('img-lightbox').classList.add('open');
+}
+function closeImageModal() {
+  document.getElementById('img-lightbox').classList.remove('open');
+  document.getElementById('img-lightbox-src').src = '';
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeImageModal();
+});
 
 function copyMyId() {
   const val = document.getElementById('p2p-id').value.trim();
