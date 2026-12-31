@@ -190,7 +190,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="chat-layout" style="margin-bottom:16px;">
         <div class="peer-list">
-          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">当前在线节点（点击聊天）</div>
+          <div class="between" style="margin-bottom:8px;">
+            <span style="font-size:12px;color:var(--muted);">好友列表</span>
+            <button class="btn sm" onclick="copyMyIdQuick()" title="复制我的唯一 ID 发给好友">📋 复制我的ID</button>
+          </div>
+          <div class="row" style="gap:6px;margin-bottom:10px;flex-wrap:nowrap;">
+            <input id="quick-add-friend" placeholder="输入好友ID 如 Fan#8a9312" style="padding:6px 8px;font-size:12px;" onkeydown="if(event.key==='Enter') quickAddFriend()" />
+            <button class="btn sm primary" style="white-space:nowrap;" onclick="quickAddFriend()">+ 添加</button>
+          </div>
           <div id="peers-container"></div>
         </div>
         <div class="chat-box">
@@ -499,18 +506,34 @@ async function refreshChatAndStatus() {
     <div class="card" style="margin-bottom:0;"><div class="stat-label">${esc(c.label)}</div><div class="stat-value">${esc(c.value)}</div></div>
   `).join('');
 
-  const peers = (st.online_peers || []).filter(p => p.peer_id !== st.peer_id);
+  const onlineList = (st.online_peers || []).filter(p => p.peer_id !== st.peer_id);
+  const onlineMap = Object.fromEntries(onlineList.map(p => [p.peer_id, p]));
+  const whitelist = (currentConfig?.p2p?.friends || []).filter(f => f && f !== st.peer_id);
+  const allIds = Array.from(new Set([...onlineList.map(p => p.peer_id), ...whitelist]));
+
   const pBox = document.getElementById('peers-container');
-  if (!peers.length) {
-    pBox.innerHTML = '<div style="color:var(--muted);font-size:12px;">暂无其他在线好友（对方打开应用后自动出现）</div>';
+  if (!allIds.length) {
+    pBox.innerHTML = '<div style="color:var(--muted);font-size:12px;line-height:1.6;">还没有好友，请在上方输入好友唯一 ID 点「+ 添加」，或点右上角复制你的 ID 发给好友。</div>';
   } else {
-    pBox.innerHTML = peers.map(p => `
-      <div class="peer-item ${selectedPeer===p.peer_id?'active':''}" onclick="selectPeer('${esc(p.peer_id)}')">
-        <div style="font-weight:600;font-size:13px;">🟢 ${esc(p.display_name || p.peer_id)}</div>
-        <div style="font-size:11px;color:var(--muted);font-family:var(--mono);">${esc(p.peer_id)} · ${p.direct_url ? '直连可用' : '密文透传'}</div>
-      </div>
-    `).join('');
-    if (!selectedPeer) selectPeer(peers[0].peer_id);
+    pBox.innerHTML = allIds.map(pid => {
+      const p = onlineMap[pid];
+      const isOnline = Boolean(p);
+      const inWl = whitelist.includes(pid);
+      return `
+        <div class="peer-item ${selectedPeer===pid?'active':''}" onclick="selectPeer('${esc(pid)}')">
+          <div class="between" style="flex-wrap:nowrap;gap:4px;">
+            <div style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              ${isOnline ? '🟢' : '⚪'} ${esc(p?.display_name || pid)}
+            </div>
+            ${inWl ? `<button class="btn sm" style="padding:1px 6px;font-size:11px;opacity:0.7;" title="从白名单移除" onclick="event.stopPropagation(); quickRemoveFriend('${esc(pid)}')">×</button>` : ''}
+          </div>
+          <div style="font-size:11px;color:var(--muted);font-family:var(--mono);">
+            ${esc(pid)} · ${isOnline ? (p.direct_url ? '直连可用' : '密文透传') : '当前离线'}
+          </div>
+        </div>
+      `;
+    }).join('');
+    if (!selectedPeer && onlineList.length) selectPeer(onlineList[0].peer_id);
   }
   if (selectedPeer) await loadChatMessages();
   await loadDrafts();
@@ -578,6 +601,36 @@ function copyMyId() {
   const val = document.getElementById('p2p-id').value.trim();
   if (!val) return;
   navigator.clipboard?.writeText(val).then(() => toast('已复制唯一 ID：' + val)).catch(() => toast(val));
+}
+
+function copyMyIdQuick() {
+  const val = (currentConfig?.p2p?.peer_id || '').trim();
+  if (!val) return toast('尚未加载本机 ID');
+  navigator.clipboard?.writeText(val).then(() => toast('已复制我的唯一 ID：' + val + '（直接发给好友即可）')).catch(() => toast(val));
+}
+
+async function quickAddFriend() {
+  const inp = document.getElementById('quick-add-friend');
+  const fid = inp.value.trim();
+  if (!fid) return toast('请输入好友的唯一 ID，例如 Fan#8a9312');
+  const res = await api('/api/friends/add', 'POST', { peer_id: fid });
+  if (res.ok) {
+    inp.value = '';
+    toast('✅ 已添加好友 ' + fid + '（双方互加后在线即自动亮绿灯）');
+    await loadConfigIntoForms();
+    setTimeout(refreshChatAndStatus, 600);
+  } else {
+    toast('❌ ' + (res.error || '添加失败'));
+  }
+}
+
+async function quickRemoveFriend(fid) {
+  const res = await api('/api/friends/remove', 'POST', { peer_id: fid });
+  if (res.ok) {
+    toast('已移除好友 ' + fid);
+    await loadConfigIntoForms();
+    setTimeout(refreshChatAndStatus, 600);
+  }
 }
 
 let latestUpdateInfo = null;
@@ -1132,6 +1185,33 @@ class WebPanelServer:
                     if panel.agent and saved.get("p2p") != old_p2p:
                         panel.agent.reload_p2p_config()
                     self._send_json({"ok": True, "config": saved})
+                    return
+
+                if path == "/api/friends/add":
+                    fid = str(body.get("peer_id", "")).strip()
+                    if not fid:
+                        self._send_json({"ok": False, "error": "请输入好友 ID"}, status=400)
+                        return
+                    cfg = panel.config_manager.get()
+                    friends = list(cfg.get("p2p", {}).get("friends", []) or [])
+                    if fid not in friends:
+                        friends.append(fid)
+                    cfg["p2p"]["friends"] = friends
+                    panel.config_manager.save(cfg)
+                    if panel.agent:
+                        panel.agent.reload_p2p_config()
+                    self._send_json({"ok": True, "friends": friends})
+                    return
+
+                if path == "/api/friends/remove":
+                    fid = str(body.get("peer_id", "")).strip()
+                    cfg = panel.config_manager.get()
+                    friends = [f for f in (cfg.get("p2p", {}).get("friends", []) or []) if f != fid]
+                    cfg["p2p"]["friends"] = friends
+                    panel.config_manager.save(cfg)
+                    if panel.agent:
+                        panel.agent.reload_p2p_config()
+                    self._send_json({"ok": True, "friends": friends})
                     return
 
                 if path == "/api/send":
