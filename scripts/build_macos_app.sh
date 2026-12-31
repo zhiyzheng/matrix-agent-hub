@@ -7,7 +7,7 @@ APP_NAME="Matrix Agent Hub"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 DMG_STAGE="${DIST_DIR}/dmg_stage"
 DMG_PATH="${DIST_DIR}/MatrixAgentHub-macOS.dmg"
-VERSION="0.4.2"
+VERSION="0.4.3"
 
 echo "[1/5] Cleaning previous build..."
 rm -rf "${APP_BUNDLE}" "${DMG_STAGE}" "${DMG_PATH}"

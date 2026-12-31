@@ -209,7 +209,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div class="row">
             <input type="file" id="chat-file" style="display:none;" onchange="sendFile(this)" />
             <button class="btn" onclick="document.getElementById('chat-file').click()" title="发送图片或文件（<=5MB，端到端加密）">📎 图片/文件</button>
-            <input id="chat-input" style="flex:1;" placeholder="输入消息并回车发送（若在 AI 防抖期内亲自回复，将自动取消 AI 拟稿）" onkeydown="if(event.key==='Enter') sendChat()" />
+            <input id="chat-input" style="flex:1;" placeholder="输入消息回车发送，或直接 Cmd/Ctrl+V 粘贴截屏图片发出..." onkeydown="if(event.key==='Enter') sendChat()" onpaste="handleChatPaste(event)" />
             <button class="btn primary" onclick="sendChat()">发送</button>
           </div>
         </div>
@@ -569,32 +569,55 @@ async function loadChatMessages() {
   box.scrollTop = box.scrollHeight;
 }
 
-async function sendFile(inputEl) {
-  const file = inputEl.files && inputEl.files[0];
-  inputEl.value = '';
+async function sendBlobAsFile(file, fallbackName = 'screenshot.png') {
   if (!file) return;
   if (!selectedPeer) return toast('请先选择左侧在线好友');
   if (file.size > 5 * 1024 * 1024) return toast('单文件不能超过 5 MB');
-  toast('正在端到端加密发送 ' + file.name + ' ...');
+  const fname = file.name && file.name !== 'image.png'
+    ? file.name
+    : `screenshot_${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}.png`;
+  toast('正在端到端加密发送 ' + fname + ' ...');
   const reader = new FileReader();
   reader.onload = async () => {
     const dataUrl = String(reader.result || '');
     const b64 = dataUrl.includes(',') ? dataUrl.split(',', 2)[1] : dataUrl;
     const res = await api('/api/send-file', 'POST', {
       peer_id: selectedPeer,
-      filename: file.name,
-      mime: file.type || 'application/octet-stream',
+      filename: fname,
+      mime: file.type || 'image/png',
       data_b64: b64,
       caption: '',
     });
     if (res.ok) {
-      toast('附件已发送 (via ' + res.via + ')');
+      toast('图片/文件已发送 (via ' + res.via + ')');
       await loadChatMessages();
     } else {
-      toast('❌ ' + (res.error || '发送附件失败'));
+      toast('❌ ' + (res.error || '发送失败'));
     }
   };
   reader.readAsDataURL(file);
+}
+
+async function sendFile(inputEl) {
+  const file = inputEl.files && inputEl.files[0];
+  inputEl.value = '';
+  if (file) await sendBlobAsFile(file, file.name || 'file.bin');
+}
+
+function handleChatPaste(ev) {
+  const items = ev.clipboardData && ev.clipboardData.items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.kind === 'file' && (it.type || '').startsWith('image/')) {
+      const file = it.getAsFile();
+      if (file) {
+        ev.preventDefault();
+        sendBlobAsFile(file, 'screenshot.png');
+        return;
+      }
+    }
+  }
 }
 
 function copyMyId() {
